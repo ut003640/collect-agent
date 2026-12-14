@@ -8,6 +8,7 @@ if command -v deepin-debug-config >/dev/null 2>&1; then
     deepin-debug-config -s -m all -l off >/dev/null 2>&1 \
         && echo "collect-agent: 全模块调试已关闭（deepin-debug-config）" \
         || echo "collect-agent: deepin-debug-config 关调试失败"
+    deepin-debug-config -r >/dev/null 2>&1 || systemctl daemon-reexec 2>/dev/null || true
     nmcli general logging level INFO domains "" 2>/dev/null || true
 elif command -v nmcli >/dev/null 2>&1; then
     nmcli general logging level INFO domains "" 2>/dev/null \
@@ -15,8 +16,27 @@ elif command -v nmcli >/dev/null 2>&1; then
         || echo "collect-agent: nmcli 关调试失败，重启后恢复默认"
 fi
 
-# drop-in 配置随包卸载自动删除；audit 规则重载
-augenrules --load 2>/dev/null || true
+# ---- 还原 auditd：仅当它原本未运行、由本包启用时 ----
+STATE=/var/lib/collect-agent
+if [ -f "$STATE/auditd-enabled-by-us" ]; then
+    systemctl disable --now auditd >/dev/null 2>&1 || true
+    rm -f "$STATE/auditd-enabled-by-us"
+fi
+augenrules --load 2>/dev/null || true   # 内核侧清掉已卸载的规则
+
+# ---- 删除本包安装在 /etc 的 drop-in（conffile 被 dpkg 保留，必须显式删）----
+rm -f /etc/systemd/journald.conf.d/collect-agent.conf \
+      /etc/systemd/coredump.conf.d/collect-agent.conf \
+      /etc/NetworkManager/conf.d/collect-agent-debug.conf \
+      /etc/audit/rules.d/collect-agent.rules \
+      /etc/xdg/autostart/collect-agent-tray.desktop
+
+# ---- 还原 journald：drop-in 已删，重启应用默认值 ----
+systemctl restart systemd-journald 2>/dev/null || true
+
+# ---- 杀掉用户会话里仍在运行的托盘 ----
+pkill -f /usr/lib/collect-agent/rectray.py 2>/dev/null || true
+
 deb-systemd-invoke stop collect-agent.service >/dev/null 2>&1 || true
 
 if [ "$1" = "purge" ]; then
