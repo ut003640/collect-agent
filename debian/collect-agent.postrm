@@ -1,0 +1,23 @@
+#!/bin/bash
+# collect-agent postrm（debhelper ::postrm 调用）
+# 卸载时：命令关闭调试 + 还原配置
+set -e
+
+# ---- 命令关闭 NM 调试日志（立即恢复默认 INFO）----
+if command -v nmcli >/dev/null 2>&1; then
+    nmcli general logging level INFO domains "" 2>/dev/null \
+        && echo "collect-agent: NM 调试日志已关闭" \
+        || echo "collect-agent: nmcli 关调试失败，重启后恢复默认"
+fi
+
+# drop-in 配置随包卸载自动删除；audit 规则重载
+augenrules --load 2>/dev/null || true
+deb-systemd-invoke stop collect-agent.service >/dev/null 2>&1 || true
+
+if [ "$1" = "purge" ]; then
+    rm -rf /var/tmp/collect-agent /var/lib/collect-agent
+fi
+echo "collect-agent: 配置已还原。历史回传包见 /var/lib/collect-agent/out（purge 则已删除）"
+exit 0
+
+#DEBHELPER#

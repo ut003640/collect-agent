@@ -1,0 +1,20 @@
+# debhelper 构建产物
+debian/collect-agent.debhelper.log
+debian/collect-agent.postrm.debhelper
+debian/collect-agent.substvars
+debian/debhelper-build-stamp
+debian/files
+debian/collect-agent/
+debian/.debhelper/
+
+# 打包产物
+*.deb
+*.changes
+*.buildinfo
+*.tar.gz
+*.dsc
+udeb/
+
+# 运行时与测试产物
+__pycache__/
+*.pyc

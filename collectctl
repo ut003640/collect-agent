@@ -1,0 +1,99 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""collectctl —— collect-agent 命令行入口（托盘的 CLI 兜底）。
+
+用法：
+  collectctl start            启动常驻监控（systemctl，需 root）
+  collectctl status           查看状态（自证）
+  collectctl stop [原因]      停止采集并生成回传包（需 root）
+  collectctl collect [原因]   只打包不停止服务
+  collectctl record on|off    托盘录屏开关（用户会话）
+  collectctl baseline-init    重建文件基线（postinst 调用）
+"""
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, "/usr/lib/collect-agent")
+import common  # noqa: E402
+
+
+def cmd_start():
+    subprocess.run(["systemctl", "start", "collect-agent"], check=False)
+    subprocess.run(["systemctl", "status", "collect-agent", "--no-pager", "-l"], check=False)
+
+
+def cmd_status():
+    st = common.read_status()
+    if not st:
+        print("collect-agent: 未运行（无状态文件）")
+        return 1
+    print("运行中: %s（自 %s）" % (st.get("running"), st.get("started")))
+    print("会话: %s" % st.get("session"))
+    rec = st.get("recording") or {}
+    print("录屏: %d 个片段（%s）" % (rec.get("segments", 0), rec.get("dir")))
+    print("磁盘剩余: %d MB（<%d 停录屏，<%d 丢环形日志）"
+          % (st.get("free_mb", 0), common.FREE_MIN_MB, common.HARD_MIN_MB))
+    print("插件: %s" % (", ".join(st.get("plugins", [])) or "无"))
+    return 0
+
+
+def cmd_stop(reason):
+    # 1. 先打包（此时环形缓冲还完整），2. 再停服务
+    subprocess.run(["/usr/bin/python3", "/usr/lib/collect-agent/collector.py", reason], check=False)
+    subprocess.run(["systemctl", "stop", "collect-agent"], check=False)
+    common.write_status(False)
+    return 0
+
+
+def cmd_collect(reason):
+    subprocess.run(["/usr/bin/python3", "/usr/lib/collect-agent/collector.py", reason], check=False)
+    return 0
+
+
+def cmd_record(on):
+    # 录屏由托盘进程管理；CLI 通过信号文件通知托盘
+    flag = os.path.join(common.RUN_DIR, "record-off")
+    os.makedirs(common.RUN_DIR, exist_ok=True)
+    if on == "on":
+        if os.path.exists(flag):
+            os.remove(flag)
+        print("录屏已开启（托盘进程生效）")
+    else:
+        open(flag, "w").close()
+        print("录屏已关闭")
+    return 0
+
+
+def cmd_baseline_init():
+    sys.path.insert(0, "/usr/lib/collect-agent")
+    import monitor
+    monitor.baseline_snapshot()
+    print("文件基线已重建")
+    return 0
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        print(__doc__)
+        return 1
+    cmd, rest = args[0], args[1:]
+    if cmd == "start":
+        return cmd_start()
+    if cmd == "status":
+        return cmd_status()
+    if cmd == "stop":
+        return cmd_stop(rest[0] if rest else "manual")
+    if cmd == "collect":
+        return cmd_collect(rest[0] if rest else "manual")
+    if cmd == "record":
+        return cmd_record(rest[0] if rest else "on")
+    if cmd == "baseline-init":
+        return cmd_baseline_init()
+    print(__doc__)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

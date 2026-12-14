@@ -1,0 +1,11 @@
+[Unit]
+Description=collect-agent 常驻故障采集守护进程
+After=graphical.target dbus.service
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/lib/collect-agent/monitor.py
+Restart=on-failure
+RestartSec=5
+User=root
+[Install]
+WantedBy=graphical.target

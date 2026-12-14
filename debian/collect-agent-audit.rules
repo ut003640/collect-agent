@@ -1,0 +1,10 @@
+# collect-agent audit 规则（定向，不全开——全量 syscall 会写爆磁盘）
+-w /usr/bin/ -p x -k exec-critical
+-w /sbin/ -p x -k exec-critical
+-a always,exit -F arch=b64 -S execve -F auid>=1000 -F auid!=4294967295 -k user-exec
+-w /etc/NetworkManager/ -p wa -k nm-config-change
+-w /etc/resolv.conf -p wa -k dns-config-change
+-w /etc/passwd -p wa -k identity-change
+-w /etc/group -p wa -k identity-change
+-w /etc/sudoers -p wa -k identity-change
+-a always,exit -F arch=b64 -S mount -F auid>=1000 -F auid!=4294967295 -k mounts

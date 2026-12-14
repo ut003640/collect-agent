@@ -1,0 +1,34 @@
+#!/bin/bash
+# collect-agent postinst（debhelper ::postinst-install 调用）
+# 安装时：用命令立即开启调试日志 + audit 规则加载 + 建基线
+set -e
+
+STATE=/var/lib/collect-agent
+mkdir -p "$STATE"/{ring,baseline,backup,out} /var/tmp/collect-agent/record /run/collect-agent
+chmod 1777 /var/tmp/collect-agent /var/tmp/collect-agent/record
+
+# ---- 命令开启 NM 调试日志（立即生效，不重启服务不断网）----
+if command -v nmcli >/dev/null 2>&1; then
+    nmcli general logging level DEBUG domains ALL 2>/dev/null \
+        && echo "collect-agent: NM 调试日志已开启（立即生效）" \
+        || echo "collect-agent: nmcli 开调试失败，配置文件已就位，重启后生效"
+fi
+# journal 持久化
+systemctl restart systemd-journald 2>/dev/null || true
+# auditd 若可用则加载定向规则
+if [ -x /sbin/auditd ]; then
+    augenrules --load 2>/dev/null || auditctl -R /etc/audit/rules.d/collect-agent.rules 2>/dev/null || true
+    systemctl enable auditd >/dev/null 2>&1 || true
+    systemctl start auditd >/dev/null 2>&1 || true
+fi
+
+systemctl daemon-reload
+systemctl enable collect-agent >/dev/null 2>&1 || true
+deb-systemd-helper poke collect-agent.service 2>/dev/null || true
+
+# 文件基线：首次安装建立参照
+collectctl baseline-init || true
+echo "collect-agent: 安装完成"
+exit 0
+
+#DEBHELPER#

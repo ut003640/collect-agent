@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=collect-agent 托盘
+Comment=问题复现后右键托盘图标停止采集并收集
+Exec=/usr/bin/python3 /usr/lib/collect-agent/rectray.py
+TryExec=/usr/bin/python3
+Terminal=false
+X-GNOME-Autostart-enabled=true
+Categories=Utility;

@@ -1,0 +1,19 @@
+Source: collect-agent
+Section: utils
+Priority: optional
+Maintainer: Dong Hualin <donghl@uniontech.com>
+Build-Depends: debhelper (>= 12)
+Standards-Version: 4.3.0
+
+Package: collect-agent
+Architecture: any
+Depends: python3 (>= 3.7), python3-pyqt5, ffmpeg, network-manager, dbus
+Recommends: auditd
+Suggests: systemd-coredump
+Description: 中台工单常驻故障采集代理
+ 安装即通过命令开启调试日志与审计，常驻监听进程启停（含“由谁启动+启动环境变量”）、
+ 网络事件、D-Bus 系统总线、文件基线漂移；托盘图标，问题复现后右键“停止采集并收集”，
+ 自动生成回传包（journal 前后两次启动全量、audit、coredump、dpkg、架构、时钟、
+ /var/log、录屏片段、manifest）。
+ .
+ 卸载时自动关闭调试并还原全部配置。

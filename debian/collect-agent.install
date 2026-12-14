@@ -1,0 +1,5 @@
+common.py usr/lib/collect-agent/
+monitor.py usr/lib/collect-agent/
+collector.py usr/lib/collect-agent/
+rectray.py usr/lib/collect-agent/
+collectctl usr/bin/

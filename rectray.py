@@ -1,0 +1,148 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""collect-agent 托盘（用户会话，PyQt5）。
+
+- 托盘图标常驻；右键菜单：状态 / 停止采集并收集 / 录屏开关 / 退出托盘
+- 录屏环形缓冲：ffmpeg x11grab 分段落盘，只保留最近 N 段；停止采集时全部保留
+- 停止动作走 pkexec collectctl stop（root），托盘自身不持 root
+- 兜底：托盘死了不影响采集（守护进程独立），CLI `collectctl stop` 永远可用
+"""
+import os
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/collect-agent")
+import common  # noqa: E402
+
+from PyQt5.QtCore import QTimer  # noqa: E402
+from PyQt5.QtGui import QColor, QIcon, QPainter  # noqa: E402
+from PyQt5.QtWidgets import QAction, QMenu, QSystemTrayIcon  # noqa: E402
+
+SEG_SECONDS = 60
+KEEP_SEGMENTS = 30  # 环形保留 30 分钟；停止采集后片段全部保留进回传包
+
+
+def _icon():
+    from PyQt5.QtGui import QPixmap
+    pm = QPixmap(24, 24)
+    pm.fill(QColor(0, 0, 0, 0))
+    p = QPainter(pm)
+    p.setBrush(QColor(0, 120, 215))
+    p.setPen(QColor(255, 255, 255))
+    p.drawEllipse(2, 2, 20, 20)
+    p.setPen(QColor(255, 255, 255))
+    p.drawText(pm.rect(), 0x84, "C")  # AlignCenter
+    p.end()
+    return QIcon(pm)
+
+
+class Recorder:
+    """ffmpeg x11grab 环形录屏。DISPLAY 缺失/ffmpeg 失败 → 自降级，不拖垮托盘。"""
+
+    def __init__(self):
+        self.proc = None
+        self.display = os.environ.get("DISPLAY", ":0")
+
+    def start(self):
+        if self.proc:
+            return
+        os.makedirs(common.REC_TMP_DIR, exist_ok=True)
+        try:
+            os.chmod(common.REC_TMP_DIR, 0o1777)  # root 建目录，用户进程写
+        except OSError:
+            pass
+        seg = os.path.join(common.REC_TMP_DIR, "rec-%Y%m%d-%H%M%S.mkv")
+        self.proc = subprocess.Popen(
+            ["ffmpeg", "-y", "-f", "x11grab", "-framerate", "10",
+             "-video_size", "1280x720", "-i", self.display,
+             "-force_key_frames", "expr:gte(t,n_forced*%d)" % SEG_SECONDS,
+             "-f", "segment", "-segment_time", str(SEG_SECONDS),
+             "-segment_format", "matroska", "-strftime", "1", seg],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def stop(self):
+        if self.proc:
+            self.proc.terminate()
+            self.proc = None
+
+    def trim(self):
+        """环形裁剪：只留最近 KEEP_SEGMENTS 段。"""
+        try:
+            segs = sorted(f for f in os.listdir(common.REC_TMP_DIR) if f.endswith(".mkv"))
+            for f in segs[:-KEEP_SEGMENTS]:
+                os.remove(os.path.join(common.REC_TMP_DIR, f))
+        except OSError:
+            pass
+
+
+class Tray:
+    def __init__(self):
+        self.app_args = ["collect-agent-tray"]
+        from PyQt5.QtWidgets import QApplication
+        self.qapp = QApplication(self.app_args)
+        self.tray = QSystemTrayIcon(_icon())
+        self.menu = QMenu()
+        self._build_menu()
+        self.tray.setContextMenu(self.menu)
+        self.tray.setToolTip("collect-agent：问题复现后右键 → 停止采集并收集")
+        self.recorder = Recorder()
+        self.recording_on = not os.path.exists(os.path.join(common.RUN_DIR, "record-off"))
+        self.tray.show()
+        self.timer = QTimer()
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(30000)
+        self._tick()
+
+    def _build_menu(self):
+        self.menu.clear()
+        st = common.read_status()
+        head = QAction("运行中（自 %s）" % (st or {}).get("started", "?") if st else "守护进程未运行")
+        head.setEnabled(False)
+        self.menu.addAction(head)
+        stop = QAction("停止采集并收集…")
+        stop.triggered.connect(self._stop_collect)
+        self.menu.addAction(stop)
+        self.rec_action = QAction()
+        self.rec_action.triggered.connect(self._toggle_record)
+        self.menu.addAction(self.rec_action)
+        quit_ = QAction("退出托盘（不影响采集）")
+        quit_.triggered.connect(self.qapp.quit)
+        self.menu.addAction(quit_)
+
+    def _stop_collect(self):
+        self.recorder.stop()  # 先停录屏，保证片段完整
+        subprocess.Popen(["pkexec", "collectctl", "stop", "tray"])
+        self.qapp.quit()  # 采集结束进程随之退出，下次开机 autostart 再起
+
+    def _toggle_record(self):
+        self.recording_on = not self.recording_on
+        flag = os.path.join(common.RUN_DIR, "record-off")
+        if self.recording_on:
+            if os.path.exists(flag):
+                os.remove(flag)
+            self.recorder.start()
+        else:
+            open(flag, "w").close()
+            self.recorder.stop()
+        self._build_menu()
+
+    def _tick(self):
+        # 磁盘水位：低于 FREE_MIN_MB 自动停录屏（硬保护）
+        if common.free_mb() < common.FREE_MIN_MB and self.recording_on:
+            self.recording_on = False
+            open(os.path.join(common.RUN_DIR, "record-off"), "w").close()
+            self.recorder.stop()
+        if self.recording_on and not self.recorder.proc:
+            self.recorder.start()
+        if not self.recording_on and self.recorder.proc:
+            self.recorder.stop()
+        self.recorder.trim()
+        self.rec_action.setText("录屏：开" if self.recording_on else "录屏：关")
+
+    def run(self):
+        sys.exit(self.qapp.exec_())
+
+
+if __name__ == "__main__":
+    Tray().run()

@@ -1,0 +1,11 @@
+#!/bin/sh
+# 插件示例：专项探针模板（禁用状态——不放入 plugins.d 即不生效）
+# 用法：cp 本文件到 /etc/collect-agent/plugins.d/my-probe.sh 并 chmod +x
+case "$1" in
+  start)
+    # 长跑采集：如 tcpdump 53 端口、AT-SPI 监听、EAP 跟踪
+    ;;
+  dump)
+    # $2 = 回传包内输出文件路径，把专项数据写进去
+    ;;
+esac

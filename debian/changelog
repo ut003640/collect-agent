@@ -1,0 +1,7 @@
+collect-agent (1.0.0) unstable; urgency=medium
+
+  * 常驻故障采集代理首版：进程档案/版本快照/文件基线/网络事件/D-Bus monitor
+  * 安装即命令开启调试，卸载命令关闭调试
+  * 托盘右键停止采集并自动打回传包
+
+ -- Dong Hualin <donghl@uniontech.com>  Mon, 14 Dec 2026 10:30:00 +0800

@@ -1,0 +1,13 @@
+#!/usr/bin/make -f
+%:
+	dh $@
+
+override_dh_install:
+	dh_install
+	install -D -m644 debian/collect-agent-journald.conf   debian/collect-agent/etc/systemd/journald.conf.d/collect-agent.conf
+	install -D -m644 debian/collect-agent-coredump.conf  debian/collect-agent/etc/systemd/coredump.conf.d/collect-agent.conf
+	install -D -m644 debian/collect-agent-nm-debug.conf  debian/collect-agent/etc/NetworkManager/conf.d/collect-agent-debug.conf
+	install -D -m644 debian/collect-agent-audit.rules    debian/collect-agent/etc/audit/rules.d/collect-agent.rules
+	install -D -m644 debian/collect-agent-tray.desktop   debian/collect-agent/etc/xdg/autostart/collect-agent-tray.desktop
+	install -D -m644 debian/collect-agent-plugins.README debian/collect-agent/etc/collect-agent/plugins.d/README
+	install -D -m644 debian/plugin-template.sh.example   debian/collect-agent/usr/share/doc/collect-agent/examples/plugin-template.sh.example
