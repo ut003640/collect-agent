@@ -3,8 +3,13 @@
 # 卸载时：命令关闭调试 + 还原配置
 set -e
 
-# ---- 命令关闭 NM 调试日志（立即恢复默认 INFO）----
-if command -v nmcli >/dev/null 2>&1; then
+# ---- 关闭调试：deepin-debug-config 全模块恢复初始配置，nmcli 兜底 ----
+if command -v deepin-debug-config >/dev/null 2>&1; then
+    deepin-debug-config -s -m all -l off >/dev/null 2>&1 \
+        && echo "collect-agent: 全模块调试已关闭（deepin-debug-config）" \
+        || echo "collect-agent: deepin-debug-config 关调试失败"
+    nmcli general logging level INFO domains "" 2>/dev/null || true
+elif command -v nmcli >/dev/null 2>&1; then
     nmcli general logging level INFO domains "" 2>/dev/null \
         && echo "collect-agent: NM 调试日志已关闭" \
         || echo "collect-agent: nmcli 关调试失败，重启后恢复默认"

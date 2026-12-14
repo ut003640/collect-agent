@@ -7,8 +7,13 @@ STATE=/var/lib/collect-agent
 mkdir -p "$STATE"/{ring,baseline,backup,out} /var/tmp/collect-agent/record /run/collect-agent
 chmod 1777 /var/tmp/collect-agent /var/tmp/collect-agent/record
 
-# ---- 命令开启 NM 调试日志（立即生效，不重启服务不断网）----
-if command -v nmcli >/dev/null 2>&1; then
+# ---- 开启调试：优先 deepin-debug-config 全模块（含 systemd/NM/dde-dock/kwin/wpa/udev 等）----
+if command -v deepin-debug-config >/dev/null 2>&1; then
+    deepin-debug-config -s -m all -l debug >/dev/null 2>&1 \
+        && echo "collect-agent: 全模块调试已开启（deepin-debug-config）" \
+        || echo "collect-agent: deepin-debug-config 开调试失败，回退 nmcli"
+    nmcli general logging level DEBUG domains ALL 2>/dev/null || true
+elif command -v nmcli >/dev/null 2>&1; then
     nmcli general logging level DEBUG domains ALL 2>/dev/null \
         && echo "collect-agent: NM 调试日志已开启（立即生效）" \
         || echo "collect-agent: nmcli 开调试失败，配置文件已就位，重启后生效"
