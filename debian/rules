@@ -4,10 +4,12 @@
 
 override_dh_install:
 	dh_install
-	install -D -m644 conf/collect-agent-journald.conf     debian/collect-agent/etc/systemd/journald.conf.d/collect-agent.conf
-	install -D -m644 conf/collect-agent-coredump.conf    debian/collect-agent/etc/systemd/coredump.conf.d/collect-agent.conf
-	install -D -m644 conf/collect-agent-nm-debug.conf    debian/collect-agent/etc/NetworkManager/conf.d/collect-agent-debug.conf
-	install -D -m644 conf/collect-agent-audit.rules      debian/collect-agent/etc/audit/rules.d/collect-agent.rules
-	install -D -m644 conf/collect-agent-tray.desktop     debian/collect-agent/etc/xdg/autostart/collect-agent-tray.desktop
-	install -D -m644 conf/collect-agent-plugins.README   debian/collect-agent/etc/collect-agent/plugins.d/README
-	install -D -m644 conf/plugin-template.sh.example     debian/collect-agent/usr/share/doc/collect-agent/examples/plugin-template.sh.example
+	# 配置载荷统一放 /usr/share（非 conffile 区：dpkg 重装必然恢复），
+	# 由 postinst 拷贝到 /etc 生效、postrm 删除 /etc 副本还原
+	install -D -m644 conf/collect-agent-journald.conf   debian/collect-agent/usr/share/collect-agent/conf/collect-agent-journald.conf
+	install -D -m644 conf/collect-agent-coredump.conf   debian/collect-agent/usr/share/collect-agent/conf/collect-agent-coredump.conf
+	install -D -m644 conf/collect-agent-nm-debug.conf   debian/collect-agent/usr/share/collect-agent/conf/collect-agent-nm-debug.conf
+	install -D -m644 conf/collect-agent-audit.rules     debian/collect-agent/usr/share/collect-agent/conf/collect-agent-audit.rules
+	install -D -m644 conf/collect-agent-tray.desktop    debian/collect-agent/usr/share/collect-agent/conf/collect-agent-tray.desktop
+	install -D -m644 conf/collect-agent-plugins.README  debian/collect-agent/usr/share/collect-agent/conf/collect-agent-plugins.README
+	install -D -m644 conf/plugin-template.sh.example    debian/collect-agent/usr/share/collect-agent/conf/plugin-template.sh.example

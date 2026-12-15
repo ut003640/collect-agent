@@ -29,7 +29,8 @@ rm -f /etc/systemd/journald.conf.d/collect-agent.conf \
       /etc/systemd/coredump.conf.d/collect-agent.conf \
       /etc/NetworkManager/conf.d/collect-agent-debug.conf \
       /etc/audit/rules.d/collect-agent.rules \
-      /etc/xdg/autostart/collect-agent-tray.desktop
+      /etc/xdg/autostart/collect-agent-tray.desktop \
+      /etc/collect-agent/plugins.d/README
 
 # ---- 还原 journald：drop-in 已删，重启应用默认值 ----
 systemctl restart systemd-journald 2>/dev/null || true

@@ -7,6 +7,16 @@ STATE=/var/lib/collect-agent
 mkdir -p "$STATE"/{ring,baseline,backup,out} /var/tmp/collect-agent/record /run/collect-agent
 chmod 1777 /var/tmp/collect-agent /var/tmp/collect-agent/record
 
+# ---- 落位配置：从 /usr/share/collect-agent/conf 拷到 /etc（重装必恢复）----
+SRC=/usr/share/collect-agent/conf
+install -D -m644 "$SRC/collect-agent-journald.conf"  /etc/systemd/journald.conf.d/collect-agent.conf
+install -D -m644 "$SRC/collect-agent-coredump.conf"  /etc/systemd/coredump.conf.d/collect-agent.conf
+install -D -m644 "$SRC/collect-agent-nm-debug.conf"  /etc/NetworkManager/conf.d/collect-agent-debug.conf
+install -D -m644 "$SRC/collect-agent-audit.rules"    /etc/audit/rules.d/collect-agent.rules
+install -D -m644 "$SRC/collect-agent-tray.desktop"   /etc/xdg/autostart/collect-agent-tray.desktop
+install -D -m644 "$SRC/collect-agent-plugins.README" /etc/collect-agent/plugins.d/README
+update-desktop-database /etc/xdg/autostart 2>/dev/null || true
+
 # ---- 快照系统原始状态（必须在任何修改动作之前，postrm 据此还原）----
 if command -v systemctl >/dev/null 2>&1 && ! systemctl is-active auditd >/dev/null 2>&1; then
     touch /var/lib/collect-agent/auditd-enabled-by-us 2>/dev/null || true
