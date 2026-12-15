@@ -106,6 +106,9 @@ class Tray:
         exit_collect = QAction("退出并收集回传包…")
         exit_collect.triggered.connect(self._exit_collect)
         self.menu.addAction(exit_collect)
+        open_out = QAction("打开回传目录")
+        open_out.triggered.connect(self._open_out_dir)
+        self.menu.addAction(open_out)
         quit_ = QAction("仅退出托盘（不采集）")
         quit_.triggered.connect(self.qapp.quit)
         self.menu.addAction(quit_)
@@ -116,6 +119,11 @@ class Tray:
         # pkexec 会弹认证框；采集完成后托盘退出（stop 也停了守护进程）
         subprocess.Popen(["pkexec", "collectctl", "stop", "tray-exit"])
         self.qapp.quit()
+
+    def _open_out_dir(self):
+        """用系统文件管理器打开回传包目录。"""
+        os.makedirs(common.OUT_DIR, exist_ok=True)
+        subprocess.Popen(["xdg-open", common.OUT_DIR])
 
     def _toggle_record(self):
         self.recording_on = not self.recording_on
