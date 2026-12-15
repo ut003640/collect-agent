@@ -100,20 +100,22 @@ class Tray:
         head = QAction("运行中（自 %s）" % (st or {}).get("started", "?") if st else "守护进程未运行")
         head.setEnabled(False)
         self.menu.addAction(head)
-        stop = QAction("停止采集并收集…")
-        stop.triggered.connect(self._stop_collect)
-        self.menu.addAction(stop)
         self.rec_action = QAction()
         self.rec_action.triggered.connect(self._toggle_record)
         self.menu.addAction(self.rec_action)
-        quit_ = QAction("退出托盘（不影响采集）")
+        exit_collect = QAction("退出并收集回传包…")
+        exit_collect.triggered.connect(self._exit_collect)
+        self.menu.addAction(exit_collect)
+        quit_ = QAction("仅退出托盘（不采集）")
         quit_.triggered.connect(self.qapp.quit)
         self.menu.addAction(quit_)
 
-    def _stop_collect(self):
-        self.recorder.stop()  # 先停录屏，保证片段完整
-        subprocess.Popen(["pkexec", "collectctl", "stop", "tray"])
-        self.qapp.quit()  # 采集结束进程随之退出，下次开机 autostart 再起
+    def _exit_collect(self):
+        """退出前先完成一次完整采集：停止监控、打回传包，再退出托盘。"""
+        self.recorder.stop()
+        # pkexec 会弹认证框；采集完成后托盘退出（stop 也停了守护进程）
+        subprocess.Popen(["pkexec", "collectctl", "stop", "tray-exit"])
+        self.qapp.quit()
 
     def _toggle_record(self):
         self.recording_on = not self.recording_on
