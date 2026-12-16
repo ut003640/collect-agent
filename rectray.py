@@ -83,11 +83,12 @@ class Tray:
         self.qapp = QApplication(self.app_args)
         self.tray = QSystemTrayIcon(_icon())
         self.menu = QMenu()
-        self._build_menu()
-        self.tray.setContextMenu(self.menu)
-        self.tray.setToolTip("collect-agent：问题复现后右键 → 停止采集并收集")
+        self.rec_action = None          # _build_menu 前置兜底
         self.recorder = Recorder()
         self.recording_on = not os.path.exists(os.path.join(common.RUN_DIR, "record-off"))
+        self._build_menu()              # 菜单一次性构建；运行期只改 QAction 文本
+        self.tray.setContextMenu(self.menu)
+        self.tray.setToolTip("collect-agent：问题复现后右键 → 退出并收集回传包")
         self.tray.show()
         self.timer = QTimer()
         self.timer.timeout.connect(self._tick)
@@ -97,19 +98,21 @@ class Tray:
     def _build_menu(self):
         self.menu.clear()
         st = common.read_status()
-        head = QAction("运行中（自 %s）" % (st or {}).get("started", "?") if st else "守护进程未运行")
+        # QAction 必须挂 parent：无 parent 的局部 QAction 会被 Python GC 析构，
+        # 菜单条目随之消失（此前"菜单只剩录屏/点击即退"的总根因）
+        head = QAction("运行中（自 %s）" % (st or {}).get("started", "?") if st else "守护进程未运行", self.menu)
         head.setEnabled(False)
         self.menu.addAction(head)
-        self.rec_action = QAction()
+        self.rec_action = QAction("录屏：开" if self.recording_on else "录屏：关", self.menu)
         self.rec_action.triggered.connect(self._toggle_record)
         self.menu.addAction(self.rec_action)
-        exit_collect = QAction("退出并收集回传包…")
+        exit_collect = QAction("退出并收集回传包…", self.menu)
         exit_collect.triggered.connect(self._exit_collect)
         self.menu.addAction(exit_collect)
-        open_out = QAction("打开回传目录")
+        open_out = QAction("打开回传目录", self.menu)
         open_out.triggered.connect(self._open_out_dir)
         self.menu.addAction(open_out)
-        quit_ = QAction("仅退出托盘（不采集）")
+        quit_ = QAction("仅退出托盘（不采集）", self.menu)
         quit_.triggered.connect(self.qapp.quit)
         self.menu.addAction(quit_)
 
@@ -135,7 +138,10 @@ class Tray:
         else:
             open(flag, "w").close()
             self.recorder.stop()
-        self._build_menu()
+        # 不重建菜单：只更新文本并通知宿主刷新（dde-dock 对 clear+重建兼容差）
+        if self.rec_action:
+            self.rec_action.setText("录屏：开" if self.recording_on else "录屏：关")
+            self.menu.update()
 
     def _tick(self):
         # 磁盘水位：低于 FREE_MIN_MB 自动停录屏（硬保护）
@@ -148,11 +154,23 @@ class Tray:
         if not self.recording_on and self.recorder.proc:
             self.recorder.stop()
         self.recorder.trim()
-        self.rec_action.setText("录屏：开" if self.recording_on else "录屏：关")
+        if self.rec_action is not None:
+            self.rec_action.setText("录屏：开" if self.recording_on else "录屏：关")
 
     def run(self):
         sys.exit(self.qapp.exec_())
 
 
 if __name__ == "__main__":
+    # 单实例自愈：杀掉残留旧实例（旧实例若带病运行会抢占任务栏图标）
+    me = os.getpid()
+    for pid in os.listdir("/proc"):
+        if pid.isdigit() and int(pid) != me:
+            try:
+                with open("/proc/%s/cmdline" % pid, "rb") as f:
+                    if b"rectray.py" in f.read():
+                        os.kill(int(pid), 15)
+            except (OSError, IOError):
+                pass
+    time.sleep(0.5)  # 等旧实例释放 D-Bus 名字
     Tray().run()

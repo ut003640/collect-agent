@@ -143,7 +143,7 @@ def proc_poll_loop():
 
 
 def snapshot_loop():
-    """全进程表快照，60s 一次。"""
+    """全进程表快照 + 网络连接归属快照（ss），60s 一次。"""
     while True:
         if free_mb() >= common.HARD_MIN_MB:
             for d in os.listdir("/proc"):
@@ -160,6 +160,9 @@ def snapshot_loop():
                     psnap.write("pid=%s ppid=%s comm=%s cmd=[%s]" % (d, ppid, comm, cmd))
                 except (IOError, OSError):
                     continue
+            # 网络连接归属：哪个进程持有哪条连接（异常 MAC/连接溯源用）
+            ss_out = run(["ss", "-tunp"])
+            netlog.write("=== ss 连接快照 ===\n" + ss_out)
         time.sleep(60)
 
 
@@ -266,6 +269,55 @@ def dbus_loop():
             break
 
 
+dbus_session_rings = {}
+_session_wd_started = set()
+
+
+def dbus_session_loop(uid):
+    """指定用户 session bus 监控（民生银行案核心证据在 session bus：
+    dde-dock :1.54 连接、AT-SPI 枚举，system bus 看不到）。
+    session bus 默认策略只允许属主连接——以该 uid 身份运行 dbus-monitor。"""
+    import subprocess
+    bus = "/run/user/%s/bus" % uid
+    env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS="unix:path=%s" % bus)
+
+    def _demote():
+        os.setgroups([])
+        os.setgid(int(uid))
+        os.setuid(int(uid))
+
+    ring = dbus_session_rings.setdefault(
+        uid, RingLog("dbus-session-%s.log" % uid, max_files=12, lines_per_file=30000))
+    ring.write("session bus monitor 启动 uid=%s" % uid)
+    proc = subprocess.Popen(["dbus-monitor", "--session", "--profile"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            env=env, preexec_fn=_demote)
+    for ln in proc.stdout:
+        txt = ln.decode("utf-8", "replace").rstrip()
+        # 高频低价值事件过滤：鼠标移动每次一条会灌爆环形缓冲；
+        # 点击/按键/滚轮等输入注入证据全部保留（民生银行 AT-SPI 观测层）
+        if "CursorMove" in txt:
+            continue
+        ring.write(txt)
+        if free_mb() < common.HARD_MIN_MB:
+            proc.kill()
+            break
+
+
+def dbus_session_supervisor():
+    """每 15s 扫描 /run/user/*/bus：新登录用户自动起 session bus 监控线程。"""
+    import time
+    while True:
+        for d in os.listdir("/run/user"):
+            if d.isdigit() and d not in _session_wd_started \
+                    and os.path.exists("/run/user/%s/bus" % d):
+                _session_wd_started.add(d)
+                uid = d
+                Watchdog("dbus-session-%s" % uid,
+                         lambda u=uid: dbus_session_loop(u), 10).start()
+        time.sleep(15)
+
+
 # ---------------------------------------------------------------- 主流程
 def main():
     os.makedirs(common.RING_DIR, exist_ok=True)
@@ -283,6 +335,7 @@ def main():
     Watchdog("network", network_loop, 10).start()
     Watchdog("resolv", resolv_watch_loop, 10).start()
     Watchdog("dbus", dbus_loop, 10).start()
+    Watchdog("dbus-session-supervisor", dbus_session_supervisor, 10).start()
 
     last_ver = time.time()
     last_base = time.time()
