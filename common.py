@@ -108,6 +108,20 @@ def read_status():
         return None
 
 
+def notify(title, body):
+    """发桌面通知到所有在线用户会话（本进程以 root 运行）。"""
+    try:
+        for d in os.listdir("/run/user"):
+            if not d.isdigit():
+                continue
+            env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/%s/bus" % d)
+            subprocess.Popen(["sudo", "-u", "#%s" % d, "notify-send", "-u", "critical",
+                              "-a", "collect-agent", title, body],
+                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:  # noqa: BLE001 —— 通知失败不影响采集
+        pass
+
+
 def session_started():
     """会话起始时间：monitor 首次启动写入，作为 FAULT_SINCE 默认时间窗起点。"""
     p = os.path.join(STATE_DIR, "session_start")

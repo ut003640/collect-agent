@@ -70,18 +70,7 @@ def _copytree(src, dst):
 
 
 def _notify(title, body):
-    """发桌面通知到用户会话（collector 以 root 运行，需指向用户总线）。"""
-    try:
-        import subprocess
-        for d in os.listdir("/run/user"):
-            if not d.isdigit():
-                continue
-            env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/%s/bus" % d)
-            subprocess.Popen(["sudo", "-u", "#%s" % d, "notify-send", "-u", "critical",
-                              "-a", "collect-agent", title, body],
-                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:  # noqa: BLE001 —— 通知失败不影响采集
-        pass
+    common.notify(title, body)
 
 
 def collect(stop_reason="manual"):

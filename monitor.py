@@ -329,6 +329,8 @@ def main():
     pev.write("=== collect-agent 会话开始 %s ===" % SESSION_ID)
     version_snapshot()
     baseline_snapshot()
+    common.notify("collect-agent 已开始监控",
+                  "本机调试与采集已开启。复现问题后：右键托盘图标 → 退出并收集回传包")
 
     Watchdog("proc-connector", proc_event_loop).start()
     Watchdog("proc-snapshot", snapshot_loop, 10).start()
