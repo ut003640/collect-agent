@@ -69,11 +69,46 @@ def _copytree(src, dst):
                 pass
 
 
+def _notify(title, body):
+    """发桌面通知到用户会话（collector 以 root 运行，需指向用户总线）。"""
+    try:
+        import subprocess
+        for d in os.listdir("/run/user"):
+            if not d.isdigit():
+                continue
+            env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/%s/bus" % d)
+            subprocess.Popen(["sudo", "-u", "#%s" % d, "notify-send", "-u", "critical",
+                              "-a", "collect-agent", title, body],
+                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:  # noqa: BLE001 —— 通知失败不影响采集
+        pass
+
+
 def collect(stop_reason="manual"):
     ts = time.strftime("%Y%m%d-%H%M%S")
     since = common.session_started() or "unknown"
     until = time.strftime("%Y-%m-%d %H:%M:%S")
     work = os.path.join(OUT, "collect-" + ts)
+    try:
+        tar = _collect_impl(work, since, until, stop_reason)
+    except Exception:
+        # 失败必须留痕：pkexec 环境下 stderr 无人可见
+        import traceback
+        err = traceback.format_exc()
+        try:
+            with open(os.path.join(OUT, "collect-error.log"), "a") as f:
+                f.write("%s %s\n%s\n" % (time.strftime("%F %T"), stop_reason, err))
+            _notify("collect-agent 采集失败", "详见 /var/lib/collect-agent/out/collect-error.log")
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    _notify("collect-agent 采集完成", os.path.basename(tar) + "（%d MB）"
+            % (os.path.getsize(tar) // (1024 * 1024)))
+    return tar
+
+
+def _collect_impl(work, since, until, stop_reason):
+    """采集主体（返回 tar 路径）。任何异常由上层落盘留痕。"""
     os.makedirs(work)
 
     # 1. 环形缓冲（原始证据流）
