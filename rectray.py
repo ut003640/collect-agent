@@ -76,6 +76,22 @@ class Recorder:
             pass
 
 
+def _ring_stats():
+    """环形日志目录实时体量（MB）+ 文件数：菜单自证“正在采集”。"""
+    total, files = 0, 0
+    try:
+        for root, _dirs, fs in os.walk(common.RING_DIR):
+            for f in fs:
+                try:
+                    total += os.path.getsize(os.path.join(root, f))
+                    files += 1
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total // (1024 * 1024), files
+
+
 class Tray:
     def __init__(self):
         self.app_args = ["collect-agent-tray"]
@@ -83,6 +99,7 @@ class Tray:
         self.qapp = QApplication(self.app_args)
         self.tray = QSystemTrayIcon(_icon())
         self.menu = QMenu()
+        self.head_action = None        # 状态行（_tick 每 30s 刷新）
         self.rec_action = None          # _build_menu 前置兜底
         self.recorder = Recorder()
         self.recording_on = not os.path.exists(os.path.join(common.RUN_DIR, "record-off"))
@@ -95,14 +112,22 @@ class Tray:
         self.timer.start(30000)
         self._tick()
 
+    def _head_text(self):
+        """菜单头部状态行：守护进程状态 + 环形日志实时体量（肉眼可见“正在采集”）。"""
+        st = common.read_status()
+        if not st:
+            return "守护进程未运行（未采集）"
+        mb, n = _ring_stats()
+        return "运行中（自 %s，已采集 %d MB / %d 个日志）" % (st.get("started", "?"), mb, n)
+
     def _build_menu(self):
         self.menu.clear()
-        st = common.read_status()
         # QAction 必须挂 parent：无 parent 的局部 QAction 会被 Python GC 析构，
-        # 菜单条目随之消失（此前"菜单只剩录屏/点击即退"的总根因）
-        head = QAction("运行中（自 %s）" % (st or {}).get("started", "?") if st else "守护进程未运行", self.menu)
+        # 菜单条目随之消失（此前“菜单只剩录屏/点击即退”的总根因）
+        head = QAction(self._head_text(), self.menu)
         head.setEnabled(False)
         self.menu.addAction(head)
+        self.head_action = head
         self.rec_action = QAction("录屏：开" if self.recording_on else "录屏：关", self.menu)
         self.rec_action.triggered.connect(self._toggle_record)
         self.menu.addAction(self.rec_action)
@@ -154,6 +179,8 @@ class Tray:
         if not self.recording_on and self.recorder.proc:
             self.recorder.stop()
         self.recorder.trim()
+        if self.head_action is not None:
+            self.head_action.setText(self._head_text())
         if self.rec_action is not None:
             self.rec_action.setText("录屏：开" if self.recording_on else "录屏：关")
 
