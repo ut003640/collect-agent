@@ -101,6 +101,8 @@ class Tray:
         self.menu = QMenu()
         self.head_action = None        # 状态行（_tick 每 30s 刷新）
         self.rec_action = None          # _build_menu 前置兜底
+        self._collect_proc = None       # 进行中的 pkexec 采集进程
+        self._collect_timer = None
         self.recorder = Recorder()
         self.recording_on = not os.path.exists(os.path.join(common.RUN_DIR, "record-off"))
         self._build_menu()              # 菜单一次性构建；运行期只改 QAction 文本
@@ -114,6 +116,8 @@ class Tray:
 
     def _head_text(self):
         """菜单头部状态行：守护进程状态 + 环形日志实时体量（肉眼可见“正在采集”）。"""
+        if self._collect_proc is not None and self._collect_proc.poll() is None:
+            return "正在收集回传包…（如弹出认证框请输入密码）"
         st = common.read_status()
         if not st:
             return "守护进程未运行（未采集）"
@@ -142,11 +146,46 @@ class Tray:
         self.menu.addAction(quit_)
 
     def _exit_collect(self):
-        """退出前先完成一次完整采集：停止监控、打回传包，再退出托盘。"""
+        """退出前先完成一次完整采集：停止监控、打回传包，认证+采集完成后才退出托盘。
+
+        此前 Popen(pkexec) 后立即 quit：托盘一退，认证框未获应答，pkexec 环节
+        静默断掉——collectctl stop 从未执行（audit 有 pkexec 记录但无 collectctl
+        记录，服务不停、out/ 全空、零留痕）。现在托盘存活轮询，收集完成后才退出；
+        取消/失败则气泡提示并保留托盘，可重试。
+        """
+        if self._collect_proc is not None and self._collect_proc.poll() is None:
+            return  # 已在收集中，避免重复拉起
         self.recorder.stop()
-        # pkexec 会弹认证框；采集完成后托盘退出（stop 也停了守护进程）
-        subprocess.Popen(["pkexec", "collectctl", "stop", "tray-exit"])
-        self.qapp.quit()
+        self._collect_proc = subprocess.Popen(
+            ["pkexec", "collectctl", "stop", "tray-exit"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._collect_started = time.time()
+        self._collect_timer = QTimer()
+        self._collect_timer.timeout.connect(self._collect_poll)
+        self._collect_timer.start(500)
+
+    def _collect_poll(self):
+        """轮询 pkexec 采集进程：完成才退出托盘；失败提示并保留托盘。"""
+        proc = self._collect_proc
+        if proc is None:
+            self._collect_timer.stop()
+            return
+        rc = proc.poll()
+        if rc is None:
+            if time.time() - self._collect_started > 300:  # 认证/打包死等超过 5 分钟
+                proc.kill()
+                self._collect_timer.stop()
+                self.tray.showMessage("collect-agent", "收集超时未完成，托盘保留，可重试",
+                                      QSystemTrayIcon.Warning, 5000)
+            return
+        self._collect_timer.stop()
+        self._collect_proc = None
+        if rc == 0:
+            self.qapp.quit()  # 采集与停守护进程均完成，托盘按原设计退出
+        else:
+            self.tray.showMessage("collect-agent",
+                                  "收集未完成（认证取消或失败，代码 %d），托盘保留，可重试" % rc,
+                                  QSystemTrayIcon.Warning, 5000)
 
     def _open_out_dir(self):
         """用系统文件管理器打开回传包目录。"""
