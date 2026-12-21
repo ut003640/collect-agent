@@ -320,12 +320,15 @@ def dbus_session_supervisor():
 
 # ---------------------------------------------------------------- 主流程
 def main():
+    os.makedirs(common.STATE_DIR, exist_ok=True)
     os.makedirs(common.RING_DIR, exist_ok=True)
     os.makedirs(BASELINE_DIR, exist_ok=True)
     os.makedirs(common.OUT_DIR, exist_ok=True)
-    if not session_started():
-        with open(os.path.join(common.STATE_DIR, "session_start"), "w") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S"))
+    # 每次守护进程启动都是一个新故障会话：无条件重写时间窗起点。
+    # （不能只在文件缺失时写——/var/lib 持久目录会让旧会话时间一直保留，
+    # 重启后 FAULT_SINCE 停留在首次安装时刻，回传包时间窗就错了）
+    with open(os.path.join(common.STATE_DIR, "session_start"), "w") as f:
+        f.write(time.strftime("%Y-%m-%d %H:%M:%S"))
     pev.write("=== collect-agent 会话开始 %s ===" % SESSION_ID)
     version_snapshot()
     baseline_snapshot()
