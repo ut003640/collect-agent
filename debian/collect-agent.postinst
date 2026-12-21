@@ -15,6 +15,11 @@ install -D -m644 "$SRC/collect-agent-nm-debug.conf"  /etc/NetworkManager/conf.d/
 install -D -m644 "$SRC/collect-agent-audit.rules"    /etc/audit/rules.d/collect-agent.rules
 install -D -m644 "$SRC/collect-agent-tray.desktop"   /etc/xdg/autostart/collect-agent-tray.desktop
 install -D -m644 "$SRC/collect-agent-plugins.README" /etc/collect-agent/plugins.d/README
+# 内置探针落位 plugins.d（文件名 collect-agent-probe-*.sh，postrm 卸载时清理）
+for probe in "$SRC"/collect-agent-probe-*.sh; do
+    [ -e "$probe" ] || continue
+    install -m755 "$probe" /etc/collect-agent/plugins.d/$(basename "$probe")
+done
 update-desktop-database /etc/xdg/autostart 2>/dev/null || true
 
 # ---- 快照系统原始状态（必须在任何修改动作之前，postrm 据此还原）----

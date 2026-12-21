@@ -30,6 +30,7 @@ psnap = RingLog("procsnap.log", max_files=4, lines_per_file=5000)
 verlog = RingLog("versions.log", max_files=6, lines_per_file=4000)
 fbase = RingLog("filebaseline.log")
 netlog = RingLog("network.log")
+linklog = RingLog("link.log", max_files=4, lines_per_file=5000)
 dbuslog = RingLog("dbus.log", max_files=12, lines_per_file=30000)
 
 BASELINE_DIRS = [
@@ -256,6 +257,55 @@ def resolv_watch_loop():
         time.sleep(5)
 
 
+# ---------------------------------------------------------------- 链路/rfkill
+def _link_snapshot():
+    """读取 rfkill + 网卡链路状态（纯 /sys 读，无子进程）。
+    返回 {name: 状态行}，变化检测在调用方。无 rfkill 条目时无对应键。"""
+    snap = {}
+    try:
+        for d in sorted(os.listdir("/sys/class/rfkill")):
+            base = os.path.join("/sys/class/rfkill", d)
+            try:
+                name = open(os.path.join(base, "name")).read().strip()
+                typ = open(os.path.join(base, "type")).read().strip()
+                soft = open(os.path.join(base, "soft")).read().strip()
+                hard = open(os.path.join(base, "hard")).read().strip()
+                snap["rfkill/%s" % name] = "type=%s soft=%s hard=%s" % (typ, soft, hard)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    try:
+        for d in sorted(os.listdir("/sys/class/net")):
+            base = os.path.join("/sys/class/net", d)
+            try:
+                oper = open(os.path.join(base, "operstate")).read().strip()
+                try:
+                    carrier = open(os.path.join(base, "carrier")).read().strip()
+                except (OSError, ValueError):  # lo 无 carrier 或 IO 错误
+                    carrier = "-"
+                snap["net/%s" % d] = "operstate=%s carrier=%s" % (oper, carrier)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return snap
+
+
+def link_loop():
+    """rfkill 软/硬块 + 网卡链路状态轮询：变化才落盘。
+    网卡被开关（最高频问题类型）与 USB 网卡掉线的现行抓取——
+    nmcli monitor 只报 NM 层事件，rfkill/carrier 变化常在它之前或根本不报。"""
+    last = _link_snapshot()
+    while True:
+        time.sleep(3)
+        cur = _link_snapshot()
+        for k in sorted(set(cur) | set(last)):
+            if cur.get(k) != last.get(k):
+                linklog.write("%s: %s -> %s" % (k, last.get(k, "(无)"), cur.get(k, "(消失)")))
+        last = cur
+
+
 # ---------------------------------------------------------------- D-Bus
 def dbus_loop():
     """system bus 全量监控。dbus-monitor 输出原始流直接落环形，事后换角度重分析。"""
@@ -338,6 +388,7 @@ def main():
     Watchdog("proc-connector", proc_event_loop).start()
     Watchdog("proc-snapshot", snapshot_loop, 10).start()
     Watchdog("network", network_loop, 10).start()
+    Watchdog("link", link_loop, 10).start()
     Watchdog("resolv", resolv_watch_loop, 10).start()
     Watchdog("dbus", dbus_loop, 10).start()
     Watchdog("dbus-session-supervisor", dbus_session_supervisor, 10).start()

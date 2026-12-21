@@ -13,3 +13,8 @@ override_dh_install:
 	install -D -m644 conf/collect-agent-tray.desktop    debian/collect-agent/usr/share/collect-agent/conf/collect-agent-tray.desktop
 	install -D -m644 conf/collect-agent-plugins.README  debian/collect-agent/usr/share/collect-agent/conf/collect-agent-plugins.README
 	install -D -m644 conf/plugin-template.sh.example    debian/collect-agent/usr/share/collect-agent/conf/plugin-template.sh.example
+	# 内置 dump 类探针：随包发布，postinst 装到 /etc/collect-agent/plugins.d/ 启用
+	# （make recipe 逐行独立执行，多行 shell 结构必须反斜杠续行拼成一行）
+	for probe in conf/collect-agent-probe-*.sh; do \
+		install -D -m755 "$$probe" "debian/collect-agent/usr/share/collect-agent/conf/$$(basename "$$probe")"; \
+	done

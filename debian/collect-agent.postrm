@@ -31,6 +31,8 @@ rm -f /etc/systemd/journald.conf.d/collect-agent.conf \
       /etc/audit/rules.d/collect-agent.rules \
       /etc/xdg/autostart/collect-agent-tray.desktop \
       /etc/collect-agent/plugins.d/README
+# 本包内置探针卸载时清理（用户自装的其他探针不碰）
+rm -f /etc/collect-agent/plugins.d/collect-agent-probe-*.sh
 
 # ---- 还原 journald：drop-in 已删，重启应用默认值 ----
 systemctl restart systemd-journald 2>/dev/null || true

@@ -110,12 +110,17 @@ def _collect_impl(work, since, until, stop_reason):
     if os.path.isdir(common.REC_TMP_DIR) and os.listdir(common.REC_TMP_DIR):
         _copytree(common.REC_TMP_DIR, os.path.join(work, "record"))
 
-    # 3. journal 全量导出（含上一次启动——很多问题重启后现场就没了）
+    # 3. journal 全量导出（含上一次启动——很多问题重启后现场就没了；
+    #    内核日志单独导出，oops/驱动报错检索不再沉浸在海量用户态日志里）
     os.makedirs(os.path.join(work, "journal"))
     run("journalctl --no-pager -o short-precise > %s" %
         os.path.join(work, "journal", "boot-current.log"), timeout=300)
     run("journalctl --no-pager -o short-precise -b -1 > %s" %
         os.path.join(work, "journal", "boot-prev.log"), timeout=300)
+    run("journalctl --no-pager -k -b 0 > %s" %
+        os.path.join(work, "journal", "boot-current-kernel.log"), timeout=120)
+    run("journalctl --no-pager -k -b -1 > %s" %
+        os.path.join(work, "journal", "boot-prev-kernel.log"), timeout=120)
 
     # 4. audit（auditd 若在跑）
     ausearch = run("ausearch -i -ts today 2>/dev/null | tail -c 20000000", timeout=120)
@@ -182,6 +187,8 @@ def _collect_impl(work, since, until, stop_reason):
             shutil.copy2(p, work)
 
     # 9. 系统信息 + manifest
+    #    （dpkg -l / arch / os-release / uname 上轮已确认够用，本轮补：
+    #    CPU 明细、内存、磁盘布局、机型/BIOS —— 客户环境画像与批量比对用）
     sysinfo = {
         "arch": run(["dpkg", "--print-architecture"]),
         "uname": run(["uname", "-a"]),
@@ -190,9 +197,20 @@ def _collect_impl(work, since, until, stop_reason):
         "timedatectl": run(["timedatectl"]),
         "failed_units": run("systemctl --failed --no-pager"),
         "free_mb_at_collect": common.free_mb(),
+        "lscpu": run("lscpu"),
+        "meminfo_head": run("head -5 /proc/meminfo"),
+        "lsblk": run("lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT"),
+        "machine": run("for f in sys_vendor product_name product_version board_name "
+                        "bios_vendor bios_version bios_date; do echo \"$f=$(cat "
+                        "/sys/class/dmi/id/$f 2>/dev/null)\"; done; dmidecode -t system "
+                        "-t bios 2>/dev/null | grep -v '^#\|^\s*$'"),
     }
     with open(os.path.join(work, "dpkg-l.txt"), "w") as f:
         f.write(sysinfo.pop("dpkg_list"))
+    with open(os.path.join(work, "sysinfo.txt"), "w") as f:
+        for k in ("arch", "uname", "os", "lscpu", "meminfo_head", "lsblk", "machine",
+                  "timedatectl", "failed_units"):
+            f.write("=== %s ===\n%s\n\n" % (k, sysinfo.get(k, "")))
     manifest = {
         "collect_time": until,
         "fault_since": since,      # 会话开始即采集窗口起点

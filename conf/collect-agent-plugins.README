@@ -3,3 +3,22 @@
 - 守护进程在会话开始时以 `start` 参数调用（长跑采集）
 - 停止采集时以 `dump <输出文件>` 参数调用（追加专属数据到回传包）
 - 遇到新类型工单 → 在这边沉淀一个探针，全面性靠积累不靠设计
+
+内置 dump 类探针（随包发布，卸载时自动清理；禁用即改名或移走）：
+- collect-agent-probe-net-diag.sh
+  网络现象拆层判定矩阵（链路->网关->外网->DNS->HTTP 逐层定性，网关通而
+  DNS/HTTP 不通即"疑似准入"）+ 驱动计数器（rfkill/ethtool -S/iw station/
+  ip -s link/NM 租约四件套）。适用：断网/网卡被开关/DHCP/DNS/认证准入类。
+- collect-agent-probe-dbus-owners.sh
+  D-Bus "谁干的"静态快照：总线上有哪些名字、各属哪个 pid/exe/ppid，
+  扫 QT_ACCESSIBILITY 等无障碍注入痕迹环境变量。与 monitor.py 的
+  dbus-monitor 常驻动态流互证，把 :1.x 落到具体进程。
+- collect-agent-probe-env-anomalies.sh
+  "不属于系统的东西"识别：dpkg -S 查无归属的 NM dispatcher/systemd 单元、
+  定时任务、非标准路径常驻进程；三处调试层开关状态（哪些日志开着）。
+- collect-agent-probe-suspend-history.sh
+  近 48h 挂起/唤醒历史 + last -x 开关机时间线。偶现问题先看"故障时刻
+  是否刚唤醒"。
+
+写探针注意：start 分支必须立即退出（dump 类探针不占用长跑通道）；dump
+分支必须容忍部分命令缺失（2>/dev/null 降级），60s 内完成。
