@@ -130,6 +130,37 @@ def _collect_impl(work, since, until, stop_reason):
     # 6. /var/log（封顶 200MB）
     _copy_capped("/var/log", os.path.join(work, "var-log"), cap_mb=200)
 
+    # 6b. 当前用户 ~/.cache/deepin（dde 应用缓存/痕迹，封顶 200MB）。
+    # "当前用户"来源：pkexec 会把发起者 uid 写入 PKEXEC_UID 环境变量；
+    # 非 pkexec 路径（如 sudo collectctl collect）兑底收 /home 下全部普通用户。
+    import pwd
+    uids = []
+    peuid = os.environ.get("PKEXEC_UID", "")
+    if peuid.isdigit():
+        uids.append(int(peuid))
+    else:
+        try:
+            for d in os.listdir("/home"):
+                try:
+                    st = os.stat(os.path.join("/home", d))
+                    if st.st_uid >= 1000:
+                        uids.append(st.st_uid)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+    seen = set()
+    for uid in uids:
+        if uid in seen:
+            continue
+        seen.add(uid)
+        try:
+            cache = os.path.join(pwd.getpwuid(uid).pw_dir, ".cache", "deepin")
+        except KeyError:
+            continue
+        if os.path.isdir(cache):
+            _copy_capped(cache, os.path.join(work, "cache-deepin-%d" % uid), cap_mb=200)
+
     # 7. 网络状态全量快照
     net = {
         "nmcli-general": run("nmcli general status"),
