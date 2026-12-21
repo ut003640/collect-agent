@@ -7,10 +7,12 @@
 - 停止动作走 pkexec collectctl stop（root），托盘自身不持 root
 - 兜底：托盘死了不影响采集（守护进程独立），CLI `collectctl stop` 永远可用
 """
+import functools
 import os
 import subprocess
 import sys
 import time
+import traceback
 
 sys.path.insert(0, "/usr/lib/collect-agent")
 import common  # noqa: E402
@@ -21,6 +23,44 @@ from PyQt5.QtWidgets import QAction, QMenu, QSystemTrayIcon  # noqa: E402
 
 SEG_SECONDS = 60
 KEEP_SEGMENTS = 30  # 环形保留 30 分钟；停止采集后片段全部保留进回传包
+CRASH_LOG = "/var/tmp/collect-agent/tray-crash.log"
+
+
+def _log_crash(where, err):
+    """异常落盘留痕：pkexec/用户会话环境 stderr 无人看，文件才是可查证据。"""
+    try:
+        os.makedirs(os.path.dirname(CRASH_LOG), exist_ok=True)
+        with open(CRASH_LOG, "a") as f:
+            f.write("%s [%s]\n%s\n%s\n" % (time.strftime("%F %T"), where, err, "-" * 40))
+    except Exception:  # noqa: BLE001 —— 留痕失败也不能再抛
+        pass
+
+
+def _safe_slot(fn):
+    """Qt 槽兜底（机制化：托盘绝不因单个异常退出）。
+
+    PyQt5 对槽内未捕获异常的处理是 qFatal 直接 abort 进程（PyQt 5.11
+    实证：退出码 134 SIGABRT）——表现为“点菜单项托盘静默消失”。
+    所有槽就地消化异常：落盘 tray-crash.log + 气泡告警，主循环继续。"""
+    @functools.wraps(fn)
+    def wrap(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except Exception:
+            err = traceback.format_exc()
+            _log_crash(getattr(fn, "__name__", "slot"), err)
+            print("[rectray] %s 异常已忽略（详情 %s）:\n%s"
+                  % (fn.__name__, CRASH_LOG, err), file=sys.stderr, flush=True)
+            self_ = args[0] if args else None
+            try:
+                if isinstance(self_, Tray):
+                    self_.tray.showMessage(
+                        "collect-agent",
+                        "托盘内部错误已忽略（不影响采集），详情见 %s" % CRASH_LOG,
+                        QSystemTrayIcon.Warning, 5000)
+            except Exception:  # noqa: BLE001
+                pass
+    return wrap
 
 
 def _icon():
@@ -53,13 +93,19 @@ class Recorder:
         except OSError:
             pass
         seg = os.path.join(common.REC_TMP_DIR, "rec-%Y%m%d-%H%M%S.mkv")
-        self.proc = subprocess.Popen(
-            ["ffmpeg", "-y", "-f", "x11grab", "-framerate", "10",
-             "-video_size", "1280x720", "-i", self.display,
-             "-force_key_frames", "expr:gte(t,n_forced*%d)" % SEG_SECONDS,
-             "-f", "segment", "-segment_time", str(SEG_SECONDS),
-             "-segment_format", "matroska", "-strftime", "1", seg],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.proc = subprocess.Popen(
+                ["ffmpeg", "-y", "-f", "x11grab", "-framerate", "10",
+                 "-video_size", "1280x720", "-i", self.display,
+                 "-force_key_frames", "expr:gte(t,n_forced*%d)" % SEG_SECONDS,
+                 "-f", "segment", "-segment_time", str(SEG_SECONDS),
+                 "-segment_format", "matroska", "-strftime", "1", seg],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            # 类契约“自降级，不拖垮托盘”：ffmpeg 缺失/无法执行只放弃录屏，
+            # 此前裸 Popen 会 FileNotFoundError 逃逸 → PyQt abort 托盘消失
+            self.proc = None
+            _log_crash("recorder-start", "ffmpeg 启动失败：%s\n录屏已降级关闭" % e)
 
     def stop(self):
         if self.proc:
@@ -145,6 +191,7 @@ class Tray:
         quit_.triggered.connect(self.qapp.quit)
         self.menu.addAction(quit_)
 
+    @_safe_slot
     def _exit_collect(self):
         """退出前先完成一次完整采集：停止监控、打回传包，认证+采集完成后才退出托盘。
 
@@ -164,6 +211,7 @@ class Tray:
         self._collect_timer.timeout.connect(self._collect_poll)
         self._collect_timer.start(500)
 
+    @_safe_slot
     def _collect_poll(self):
         """轮询 pkexec 采集进程：完成才退出托盘；失败提示并保留托盘。"""
         proc = self._collect_proc
@@ -187,31 +235,51 @@ class Tray:
                                   "收集未完成（认证取消或失败，代码 %d），托盘保留，可重试" % rc,
                                   QSystemTrayIcon.Warning, 5000)
 
+    @_safe_slot
     def _open_out_dir(self):
         """用系统文件管理器打开回传包目录。"""
         os.makedirs(common.OUT_DIR, exist_ok=True)
         subprocess.Popen(["xdg-open", common.OUT_DIR])
 
+    @_safe_slot
     def _toggle_record(self):
-        self.recording_on = not self.recording_on
+        # 状态一致性：先落盘标志位，成功才改内存状态与菜单文本；
+        # 失败早退（状态回滚），菜单显示与实际保持一致。
+        target = not self.recording_on
         flag = os.path.join(common.RUN_DIR, "record-off")
-        if self.recording_on:
-            if os.path.exists(flag):
-                os.remove(flag)
+        try:
+            if target:  # 开：删标志位
+                if os.path.exists(flag):
+                    os.remove(flag)
+            else:       # 关：写标志位
+                os.makedirs(common.RUN_DIR, exist_ok=True)
+                open(flag, "w").close()
+        except OSError as e:
+            self.tray.showMessage("collect-agent",
+                                  "录屏开关设置失败：%s（详见 %s）" % (e, CRASH_LOG),
+                                  QSystemTrayIcon.Warning, 5000)
+            _log_crash("toggle-record", "标志位写入失败：%s\n" % e)
+            return
+        self.recording_on = target
+        if target:
             self.recorder.start()
         else:
-            open(flag, "w").close()
             self.recorder.stop()
         # 不重建菜单：只更新文本并通知宿主刷新（dde-dock 对 clear+重建兼容差）
         if self.rec_action:
             self.rec_action.setText("录屏：开" if self.recording_on else "录屏：关")
             self.menu.update()
 
+    @_safe_slot
     def _tick(self):
         # 磁盘水位：低于 FREE_MIN_MB 自动停录屏（硬保护）
         if common.free_mb() < common.FREE_MIN_MB and self.recording_on:
             self.recording_on = False
-            open(os.path.join(common.RUN_DIR, "record-off"), "w").close()
+            try:
+                os.makedirs(common.RUN_DIR, exist_ok=True)
+                open(os.path.join(common.RUN_DIR, "record-off"), "w").close()
+            except OSError:
+                _log_crash("tick", "record-off 标志写入失败（不影响停录屏）")
             self.recorder.stop()
         if self.recording_on and not self.recorder.proc:
             self.recorder.start()

@@ -5,7 +5,9 @@ set -e
 
 STATE=/var/lib/collect-agent
 mkdir -p "$STATE"/{ring,baseline,backup,out} /var/tmp/collect-agent/record /run/collect-agent
-chmod 1777 /var/tmp/collect-agent /var/tmp/collect-agent/record
+chmod 1777 /var/tmp/collect-agent /var/tmp/collect-agent/record /run/collect-agent
+# /run/collect-agent 必须对用户进程可写：托盘在这写录屏 record-off 标志位，
+# 0755 会让托盘点录屏开关时 PermissionError → PyQt abort（托盘消失）
 
 # ---- 落位配置：从 /usr/share/collect-agent/conf 拷到 /etc（重装必恢复）----
 SRC=/usr/share/collect-agent/conf

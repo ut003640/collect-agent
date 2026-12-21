@@ -94,6 +94,14 @@ def write_status(running, extra=None):
     if extra:
         d.update(extra)
     os.makedirs(RUN_DIR, exist_ok=True)
+    try:
+        # record-off 等标志位由用户进程（托盘）写入；root 以默认 umask 建的
+        # 0755 目录会让托盘 toggle 录屏时 PermissionError（PyQt 槽异常 →
+        # qFatal abort，托盘消失）。sticky 1777：人人可写，root 的 status.json
+        # 不可被用户改/删，幂等自愈。
+        os.chmod(RUN_DIR, 0o1777)
+    except OSError:
+        pass
     tmp = STATUS_FILE + ".tmp"
     with open(tmp, "w") as f:
         json.dump(d, f, ensure_ascii=False)

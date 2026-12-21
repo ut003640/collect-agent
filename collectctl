@@ -61,6 +61,8 @@ def cmd_record(on):
         print("录屏已开启（托盘进程生效）")
     else:
         open(flag, "w").close()
+        os.chmod(flag, 0o666)  # 托盘（用户进程）后续可覆写/读取；sticky 下用户删
+                               # root 建的文件会被拒，托盘侧已有气泡兑底
         print("录屏已关闭")
     return 0
 

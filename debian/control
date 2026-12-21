@@ -6,7 +6,7 @@ Build-Depends: debhelper (>= 12)
 Standards-Version: 4.3.0
 
 Package: collect-agent
-Architecture: any
+Architecture: all
 Depends: python3 (>= 3.7), python3-pyqt5, ffmpeg, network-manager, dbus
 Recommends: auditd
 Suggests: systemd-coredump
