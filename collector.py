@@ -13,7 +13,7 @@ import time
 import common
 from common import run
 
-OUT = common.OUT_DIR
+OUT = common.out_dir()  # 每进程启动时读取：用户配置的回传目录优先，未配置用默认
 
 
 def _copy_capped(src, dst, cap_mb=200):
@@ -132,8 +132,9 @@ def _collect_impl(work, since, until, stop_reason):
     os.makedirs(os.path.join(work, "coredump"), exist_ok=True)
     _coredumps(os.path.join(work, "coredump"))
 
-    # 6. /var/log（封顶 200MB）
-    _copy_capped("/var/log", os.path.join(work, "var-log"), cap_mb=200)
+    # 6. /var/log（全量，方案 A：用户拍板不再封顶；日志以文本为主 tar 压缩率高。
+    #    _copytree 逐文件 try/except：个别文件权限/删除竞态只跳过该文件，不挡整体）
+    _copytree("/var/log", os.path.join(work, "var-log"))
 
     # 6b. 当前用户 ~/.cache/deepin（dde 应用缓存/痕迹，封顶 200MB）。
     # "当前用户"来源：pkexec 会把发起者 uid 写入 PKEXEC_UID 环境变量；
@@ -246,4 +247,5 @@ def _collect_impl(work, since, until, stop_reason):
 
 if __name__ == "__main__":
     import sys
+    common.ensure_user_conf()  # root 侧保底建用户配置目录（postinst 已建，幂等）
     collect(sys.argv[1] if len(sys.argv) > 1 else "manual")

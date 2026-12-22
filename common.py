@@ -16,9 +16,14 @@ STATE_DIR = "/var/lib/collect-agent"          # 常驻数据（root）
 RING_DIR = os.path.join(STATE_DIR, "ring")    # 环形缓冲
 BASELINE_DIR = os.path.join(STATE_DIR, "baseline")
 BACKUP_DIR = os.path.join(STATE_DIR, "backup")
-OUT_DIR = os.path.join(STATE_DIR, "out")      # 回传包输出
+OUT_DIR = os.path.join(STATE_DIR, "out")      # 回传包输出（默认）
 REC_TMP_DIR = "/var/tmp/collect-agent/record"  # 托盘录屏（用户可写，root 收走）
 RUN_DIR = "/run/collect-agent"
+# 用户侧配置目录：sticky 1777（同 RUN_DIR 先例）——托盘（用户进程）写配置，
+# collector（root）读取。/run 是 tmpfs 不可持久，故放 STATE_DIR 下；
+# 目录由 postinst 与运行时双侧 ensure。
+CONF_DIR = os.path.join(STATE_DIR, "user-conf")
+OUT_DIR_FILE = os.path.join(CONF_DIR, "out-dir")  # 一行路径：回传包输出目录
 STATUS_FILE = os.path.join(RUN_DIR, "status.json")
 PLUG_DIR = "/etc/collect-agent/plugins.d"
 LIB_DIR = "/usr/lib/collect-agent"
@@ -26,6 +31,47 @@ LIB_DIR = "/usr/lib/collect-agent"
 # 磁盘水位：低于 free_min_mb 停止录屏等高消耗项；低于 hard_min_mb 只保留文本日志
 FREE_MIN_MB = 1024
 HARD_MIN_MB = 256
+
+
+def ensure_user_conf():
+    """建用户可写配置目录（sticky 1777，幂等）。失败返回 False（STATE_DIR
+    归 root 且尚不存在时，托盘无从创建——需 postinst/collector 先建）。"""
+    try:
+        os.makedirs(CONF_DIR, exist_ok=True)
+        os.chmod(CONF_DIR, 0o1777)
+        return True
+    except OSError:
+        return False
+
+
+def out_dir():
+    """回传包输出目录：用户配置优先，未配置/无效配置回退默认 OUT_DIR。
+
+    配置由托盘（用户）写、collector（root）读；采用前校验目录存在且非根——
+    配置不可用绝不能挡采集，回退即可。
+    """
+    try:
+        with open(OUT_DIR_FILE) as f:
+            d = f.read().strip()
+    except OSError:
+        return OUT_DIR
+    if d and d != "/" and os.path.isdir(d):
+        return d
+    return OUT_DIR
+
+
+def set_out_dir(d):
+    """写入回传目录配置（托盘侧调用）。校验不过抛 ValueError，
+    配置目录建不了/写不进抛 OSError。原子写（tmp+replace）。"""
+    d = (d or "").strip()
+    if not d or d == "/" or not os.path.isabs(d) or not os.path.isdir(d):
+        raise ValueError("无效的回传目录：%s" % d)
+    if not ensure_user_conf():
+        raise OSError("无法创建配置目录 %s（服务未安装？）" % CONF_DIR)
+    tmp = OUT_DIR_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(d + "\n")
+    os.replace(tmp, OUT_DIR_FILE)
 
 
 def free_mb(path=STATE_DIR):

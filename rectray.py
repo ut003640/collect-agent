@@ -19,7 +19,7 @@ import common  # noqa: E402
 
 from PyQt5.QtCore import QTimer  # noqa: E402
 from PyQt5.QtGui import QColor, QIcon, QPainter  # noqa: E402
-from PyQt5.QtWidgets import QAction, QMenu, QSystemTrayIcon  # noqa: E402
+from PyQt5.QtWidgets import QAction, QFileDialog, QMenu, QSystemTrayIcon  # noqa: E402
 
 SEG_SECONDS = 60
 KEEP_SEGMENTS = 30  # 环形保留 30 分钟；停止采集后片段全部保留进回传包
@@ -189,6 +189,9 @@ class Tray:
         open_out = QAction("打开回传目录", self.menu)
         open_out.triggered.connect(self._open_out_dir)
         self.menu.addAction(open_out)
+        set_out = QAction("设置回传目录…", self.menu)
+        set_out.triggered.connect(self._set_out_dir)
+        self.menu.addAction(set_out)
         quit_ = QAction("仅退出托盘（不采集）", self.menu)
         quit_.triggered.connect(self.qapp.quit)
         self.menu.addAction(quit_)
@@ -239,13 +242,14 @@ class Tray:
                                   QSystemTrayIcon.Warning, 5000)
 
     def _latest_pkg(self):
-        """OUT_DIR 下最新的回传包路径（collect-*.tar.gz），无则 None。
+        """回传目录下最新的回传包路径（collect-*.tar.gz），无则 None。
 
         只认 .tar.gz：同名的 collect-<ts>/ 工作目录留在 OUT 下，不能选中。
         """
+        out = common.out_dir()
         try:
-            pkgs = [os.path.join(common.OUT_DIR, n)
-                    for n in os.listdir(common.OUT_DIR)
+            pkgs = [os.path.join(out, n)
+                    for n in os.listdir(out)
                     if n.startswith("collect-") and n.endswith(".tar.gz")]
         except OSError:
             return None
@@ -268,16 +272,39 @@ class Tray:
                     return
                 except OSError:
                     pass  # 非 DDE 桌面/命令缺失 → 回退打开目录
-            subprocess.Popen(["xdg-open", common.OUT_DIR],
+            subprocess.Popen(["xdg-open", common.out_dir()],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as e:
             _log_crash("reveal", "打开回传目录失败（不影响退出）：%s\n" % e)
 
     @_safe_slot
     def _open_out_dir(self):
-        """用系统文件管理器打开回传包目录。"""
-        os.makedirs(common.OUT_DIR, exist_ok=True)
-        subprocess.Popen(["xdg-open", common.OUT_DIR])
+        """用系统文件管理器打开回传包目录（用户配置优先）。"""
+        out = common.out_dir()
+        os.makedirs(out, exist_ok=True)
+        subprocess.Popen(["xdg-open", out])
+
+    @_safe_slot
+    def _set_out_dir(self):
+        """用户自选回传包输出目录：持久写入配置，root 侧收集时读取。
+
+        取消/失败均不改动现有配置；成功后气泡提示"下次收集生效"。
+        """
+        d = QFileDialog.getExistingDirectory(
+            self.menu, "选择回传包输出目录", common.out_dir())
+        if not d:
+            return  # 用户取消
+        try:
+            common.set_out_dir(d)
+        except (OSError, ValueError) as e:
+            self.tray.showMessage("collect-agent",
+                                  "回传目录设置失败：%s（详见 %s）" % (e, CRASH_LOG),
+                                  QSystemTrayIcon.Warning, 5000)
+            _log_crash("set-out-dir", "%s\n" % e)
+            return
+        self.tray.showMessage("collect-agent",
+                              "回传目录已设置为：%s（下次收集生效）" % d,
+                              QSystemTrayIcon.Information, 5000)
 
     @_safe_slot
     def _toggle_record(self):

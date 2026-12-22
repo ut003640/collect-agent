@@ -4,8 +4,10 @@
 set -e
 
 STATE=/var/lib/collect-agent
-mkdir -p "$STATE"/{ring,baseline,backup,out} /var/tmp/collect-agent/record /run/collect-agent
-chmod 1777 /var/tmp/collect-agent /var/tmp/collect-agent/record /run/collect-agent
+mkdir -p "$STATE"/{ring,baseline,backup,out,user-conf} /var/tmp/collect-agent/record /run/collect-agent
+chmod 1777 "$STATE/user-conf" /var/tmp/collect-agent /var/tmp/collect-agent/record /run/collect-agent
+# user-conf 同理必须用户可写：托盘（用户进程）写回传目录配置，collector（root）读取；
+# 0755 会让托盘"设置回传目录"时 PermissionError
 # /run/collect-agent 必须对用户进程可写：托盘在这写录屏 record-off 标志位，
 # 0755 会让托盘点录屏开关时 PermissionError → PyQt abort（托盘消失）
 

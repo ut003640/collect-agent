@@ -374,6 +374,7 @@ def main():
     os.makedirs(common.RING_DIR, exist_ok=True)
     os.makedirs(BASELINE_DIR, exist_ok=True)
     os.makedirs(common.OUT_DIR, exist_ok=True)
+    common.ensure_user_conf()  # root 常驻侧保底建用户配置目录（postinst 已建，幂等）
     # 每次守护进程启动都是一个新故障会话：无条件重写时间窗起点。
     # （不能只在文件缺失时写——/var/lib 持久目录会让旧会话时间一直保留，
     # 重启后 FAULT_SINCE 停留在首次安装时刻，回传包时间窗就错了）
