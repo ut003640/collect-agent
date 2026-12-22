@@ -41,20 +41,22 @@ def _safe_slot(fn):
 
     PyQt5 对槽内未捕获异常的处理是 qFatal 直接 abort 进程（PyQt 5.11
     实证：退出码 134 SIGABRT）——表现为“点菜单项托盘静默消失”。
-    所有槽就地消化异常：落盘 tray-crash.log + 气泡告警，主循环继续。"""
+    签名约定：wrap 只把实例传给原槽，其余参数（QAction triggered 的
+    checked 等）一律丢弃。上一版 wrap(*args, **kwargs) 让 PyQt 认为槽
+    可接受信号全部参数，发射时多传一个 checked 导致 TypeError。
+    """
     @functools.wraps(fn)
-    def wrap(*args, **kwargs):
+    def wrap(self, *ignored_args, **ignored_kwargs):
         try:
-            return fn(*args, **kwargs)
+            return fn(self)
         except Exception:
             err = traceback.format_exc()
             _log_crash(getattr(fn, "__name__", "slot"), err)
             print("[rectray] %s 异常已忽略（详情 %s）:\n%s"
                   % (fn.__name__, CRASH_LOG, err), file=sys.stderr, flush=True)
-            self_ = args[0] if args else None
             try:
-                if isinstance(self_, Tray):
-                    self_.tray.showMessage(
+                if isinstance(self, Tray):
+                    self.tray.showMessage(
                         "collect-agent",
                         "托盘内部错误已忽略（不影响采集），详情见 %s" % CRASH_LOG,
                         QSystemTrayIcon.Warning, 5000)
