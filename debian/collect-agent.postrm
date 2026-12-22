@@ -42,6 +42,10 @@ pkill -f /usr/lib/collect-agent/rectray.py 2>/dev/null || true
 
 deb-systemd-invoke stop collect-agent.service >/dev/null 2>&1 || true
 
+# ---- 删除程序目录本身（remove/purge 都要）：dpkg 只清包内登记文件，
+# 运行时生成的 __pycache__ 等未登记产物会让目录残留；进程已停后显式删净 ----
+rm -rf /usr/lib/collect-agent
+
 if [ "$1" = "purge" ]; then
     rm -rf /var/tmp/collect-agent /var/lib/collect-agent
 fi
