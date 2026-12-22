@@ -290,8 +290,12 @@ class Tray:
 
         取消/失败均不改动现有配置；成功后气泡提示"下次收集生效"。
         """
+        # DontUseNativeDialog：PyQt 原生对话框在 DDE 会话下集成崩溃高发点
+        # （进程级 abort，_safe_slot 拦不住，表现为"选完目录托盘消失"）。
+        # Qt 内置对话框功能等价，牺牲一点观感换稳定。
         d = QFileDialog.getExistingDirectory(
-            self.menu, "选择回传包输出目录", common.out_dir())
+            self.menu, "选择回传包输出目录", common.out_dir(),
+            options=QFileDialog.ShowDirsOnly | QFileDialog.DontUseNativeDialog)
         if not d:
             return  # 用户取消
         try:

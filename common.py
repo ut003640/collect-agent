@@ -35,13 +35,20 @@ HARD_MIN_MB = 256
 
 def ensure_user_conf():
     """建用户可写配置目录（sticky 1777，幂等）。失败返回 False（STATE_DIR
-    归 root 且尚不存在时，托盘无从创建——需 postinst/collector 先建）。"""
+    归 root 且尚不存在时，托盘无从创建——需 postinst/collector 先建）。
+
+    chmod 必须可容忍失败：目录已由 postinst（root）建好时，托盘（用户
+    进程）chmod 别人的目录被拒（EPERM）——首个实现在此折戟，托盘弹
+    "无法创建配置目录"。1777 已由 root 侧设好，以实测可写为准。"""
     try:
         os.makedirs(CONF_DIR, exist_ok=True)
-        os.chmod(CONF_DIR, 0o1777)
-        return True
     except OSError:
         return False
+    try:
+        os.chmod(CONF_DIR, 0o1777)
+    except OSError:
+        pass  # EPERM：root 目录用户进程不可 chmod，可写即可用
+    return os.access(CONF_DIR, os.W_OK)
 
 
 def out_dir():
