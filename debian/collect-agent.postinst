@@ -54,6 +54,10 @@ fi
 systemctl daemon-reload
 systemctl enable collect-agent >/dev/null 2>&1 || true
 deb-systemd-helper poke collect-agent.service 2>/dev/null || true
+# 升级时 prerm 已 stop，这里必须拉回来（restart 兼顾首次安装与重启新代码）
+deb-systemd-invoke restart collect-agent.service >/dev/null 2>&1 \
+    || deb-systemd-invoke start collect-agent.service >/dev/null 2>&1 \
+    || true
 
 # 文件基线：首次安装建立参照
 collectctl baseline-init || true
