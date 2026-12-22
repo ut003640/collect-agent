@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """collect-agent 托盘（用户会话，PyQt5）。
 
-- 托盘图标常驻；右键菜单：状态 / 停止采集并收集 / 录屏开关 / 退出托盘
+- 托盘图标常驻；右键菜单：状态 / 收集并回传日志（不停采集不退出）/
+  退出并收集回传包 / 录屏开关 / 打开回传目录 / 设置回传目录 / 退出托盘
 - 录屏环形缓冲：ffmpeg x11grab 分段落盘，只保留最近 N 段；停止采集时全部保留
 - 停止动作走 pkexec collectctl stop（root），托盘自身不持 root
 - 兜底：托盘死了不影响采集（守护进程独立），CLI `collectctl stop` 永远可用
@@ -192,12 +193,16 @@ class Tray:
         self.rec_action = None          # _build_menu 前置兜底
         self._collect_proc = None       # 进行中的 pkexec 采集进程
         self._collect_timer = None
+        self._collect_quit_on_done = True  # 本次收集完成后是否退出托盘
+        self.exit_collect_action = None  # 收集类菜单项：收集期间禁用，完成恢复
+        self.collect_action = None
+        self.quit_action = None
         self._dir_proc = None           # 目录对话框子进程（QProcess，见 _set_out_dir）
         self.recorder = Recorder()
         self.recording_on = not os.path.exists(os.path.join(common.RUN_DIR, "record-off"))
         self._build_menu()              # 菜单一次性构建；运行期只改 QAction 文本
         self.tray.setContextMenu(self.menu)
-        self.tray.setToolTip("collect-agent：问题复现后右键 → 退出并收集回传包")
+        self.tray.setToolTip("collect-agent：问题复现后右键 → 收集并回传日志 / 退出并收集回传包")
         self.tray.show()
         self.timer = QTimer()
         self.timer.timeout.connect(self._tick)
@@ -225,9 +230,14 @@ class Tray:
         self.rec_action = QAction("录屏：开" if self.recording_on else "录屏：关", self.menu)
         self.rec_action.triggered.connect(self._toggle_record)
         self.menu.addAction(self.rec_action)
+        collect_now = QAction("收集并回传日志", self.menu)
+        collect_now.triggered.connect(self._collect_now)
+        self.menu.addAction(collect_now)
+        self.collect_action = collect_now
         exit_collect = QAction("退出并收集回传包…", self.menu)
         exit_collect.triggered.connect(self._exit_collect)
         self.menu.addAction(exit_collect)
+        self.exit_collect_action = exit_collect
         open_out = QAction("打开回传目录", self.menu)
         open_out.triggered.connect(self._open_out_dir)
         self.menu.addAction(open_out)
@@ -237,6 +247,58 @@ class Tray:
         quit_ = QAction("仅退出托盘（不采集）", self.menu)
         quit_.triggered.connect(self.qapp.quit)
         self.menu.addAction(quit_)
+        self.quit_action = quit_
+
+    def _begin_collect_ui(self):
+        """收集期间禁用全部收集/退出类菜单项：机制防双收并发，也机械性
+        关闭“收集未完托盘先退”竞态（8c884ed 的根治），并立即刷新状态行。"""
+        if self.collect_action:
+            self.collect_action.setText("正在收集回传包…")
+            self.collect_action.setEnabled(False)
+        if self.exit_collect_action:
+            self.exit_collect_action.setEnabled(False)
+        if self.quit_action:
+            self.quit_action.setEnabled(False)
+        if self.head_action:
+            self.head_action.setText(self._head_text())
+
+    def _restore_collect_ui(self):
+        """收集结束（成功/失败/超时）恢复菜单原样。"""
+        if self.collect_action:
+            self.collect_action.setText("收集并回传日志")
+            self.collect_action.setEnabled(True)
+        if self.exit_collect_action:
+            self.exit_collect_action.setEnabled(True)
+        if self.quit_action:
+            self.quit_action.setEnabled(True)
+        if self.head_action:
+            self.head_action.setText(self._head_text())
+
+    def _start_collect(self, argv, quit_on_done):
+        """拉起 pkexec 采集子进程并启动轮询；已在收集中返回 False（防重复）。"""
+        if self._collect_proc is not None and self._collect_proc.poll() is None:
+            return False
+        self._collect_quit_on_done = quit_on_done
+        self._collect_proc = subprocess.Popen(
+            argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self._collect_started = time.time()
+        if self._collect_timer is None:
+            self._collect_timer = QTimer()
+            self._collect_timer.timeout.connect(self._collect_poll)
+        self._collect_timer.start(500)
+        self._begin_collect_ui()
+        return True
+
+    @_safe_slot
+    def _collect_now(self):
+        """右键菜单“收集并回传日志”：只打包、不停采集、不退出托盘。
+
+        与“退出并收集”共用 pkexec + 轮询机制（cmd_collect → collector.py，
+        服务继续跑、录屏继续录）；完成后恢复菜单并定位最新回传包
+        （_reveal_latest_pkg），托盘继续常驻。认证框由 pkexec 弹出，
+        状态行同步提示。"""
+        self._start_collect(
+            ["pkexec", "collectctl", "collect", "tray-collect"], False)
 
     @_safe_slot
     def _exit_collect(self):
@@ -245,22 +307,15 @@ class Tray:
         此前 Popen(pkexec) 后立即 quit：托盘一退，认证框未获应答，pkexec 环节
         静默断掉——collectctl stop 从未执行（audit 有 pkexec 记录但无 collectctl
         记录，服务不停、out/ 全空、零留痕）。现在托盘存活轮询，收集完成后才退出；
-        取消/失败则气泡提示并保留托盘，可重试。
+        取消/失败则气泡提示并保留托盘，可重试。收集期间“仅退出托盘”也一并禁用。
         """
-        if self._collect_proc is not None and self._collect_proc.poll() is None:
-            return  # 已在收集中，避免重复拉起
         self.recorder.stop()
-        self._collect_proc = subprocess.Popen(
-            ["pkexec", "collectctl", "stop", "tray-exit"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self._collect_started = time.time()
-        self._collect_timer = QTimer()
-        self._collect_timer.timeout.connect(self._collect_poll)
-        self._collect_timer.start(500)
+        self._start_collect(
+            ["pkexec", "collectctl", "stop", "tray-exit"], True)
 
     @_safe_slot
     def _collect_poll(self):
-        """轮询 pkexec 采集进程：完成才退出托盘；失败提示并保留托盘。"""
+        """轮询 pkexec 采集进程：完成才收尾；失败提示、恢复菜单并保留托盘。"""
         proc = self._collect_proc
         if proc is None:
             self._collect_timer.stop()
@@ -270,15 +325,20 @@ class Tray:
             if time.time() - self._collect_started > 300:  # 认证/打包死等超过 5 分钟
                 proc.kill()
                 self._collect_timer.stop()
+                self._collect_proc = None
+                self._restore_collect_ui()
                 self.tray.showMessage("collect-agent", "收集超时未完成，托盘保留，可重试",
                                       QSystemTrayIcon.Warning, 5000)
             return
         self._collect_timer.stop()
         self._collect_proc = None
         if rc == 0:
-            self._reveal_latest_pkg()  # 退出前自动定位选中回传包（尽力而为）
-            self.qapp.quit()  # 采集与停守护进程均完成，托盘按原设计退出
+            self._restore_collect_ui()
+            self._reveal_latest_pkg()  # 打开回传目录并定位最新回传包（两种模式都要）
+            if self._collect_quit_on_done:
+                self.qapp.quit()  # “退出并收集”：采集完成后托盘按原设计退出
         else:
+            self._restore_collect_ui()
             self.tray.showMessage("collect-agent",
                                   "收集未完成（认证取消或失败，代码 %d），托盘保留，可重试" % rc,
                                   QSystemTrayIcon.Warning, 5000)
