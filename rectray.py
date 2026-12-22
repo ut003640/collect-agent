@@ -231,11 +231,47 @@ class Tray:
         self._collect_timer.stop()
         self._collect_proc = None
         if rc == 0:
+            self._reveal_latest_pkg()  # 退出前自动定位选中回传包（尽力而为）
             self.qapp.quit()  # 采集与停守护进程均完成，托盘按原设计退出
         else:
             self.tray.showMessage("collect-agent",
                                   "收集未完成（认证取消或失败，代码 %d），托盘保留，可重试" % rc,
                                   QSystemTrayIcon.Warning, 5000)
+
+    def _latest_pkg(self):
+        """OUT_DIR 下最新的回传包路径（collect-*.tar.gz），无则 None。
+
+        只认 .tar.gz：同名的 collect-<ts>/ 工作目录留在 OUT 下，不能选中。
+        """
+        try:
+            pkgs = [os.path.join(common.OUT_DIR, n)
+                    for n in os.listdir(common.OUT_DIR)
+                    if n.startswith("collect-") and n.endswith(".tar.gz")]
+        except OSError:
+            return None
+        return max(pkgs, key=os.path.getmtime) if pkgs else None
+
+    def _reveal_latest_pkg(self):
+        """收集成功后、托盘退出前：文件管理器打开回传目录并选中最新回传包。
+
+        首选 dde-file-manager --show-item（DDE/UOS 原生“定位并选中”）;
+        命令缺失（非 DDE 桌面）或无包则退回 xdg-open 打开目录。
+        纯体验增强：任何失败只留痕，绝不能拖住退出流程。
+        """
+        pkg = self._latest_pkg()
+        try:
+            if pkg:
+                try:
+                    subprocess.Popen(["dde-file-manager", "--show-item", pkg],
+                                     stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+                    return
+                except OSError:
+                    pass  # 非 DDE 桌面/命令缺失 → 回退打开目录
+            subprocess.Popen(["xdg-open", common.OUT_DIR],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            _log_crash("reveal", "打开回传目录失败（不影响退出）：%s\n" % e)
 
     @_safe_slot
     def _open_out_dir(self):
