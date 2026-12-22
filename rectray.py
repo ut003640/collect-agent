@@ -17,13 +17,15 @@ import traceback
 sys.path.insert(0, "/usr/lib/collect-agent")
 import common  # noqa: E402
 
-from PyQt5.QtCore import QTimer  # noqa: E402
+from PyQt5.QtCore import QProcess, QProcessEnvironment, QTimer  # noqa: E402
 from PyQt5.QtGui import QColor, QIcon, QPainter  # noqa: E402
 from PyQt5.QtWidgets import QAction, QFileDialog, QMenu, QSystemTrayIcon  # noqa: E402
 
 SEG_SECONDS = 60
 KEEP_SEGMENTS = 30  # 环形保留 30 分钟；停止采集后片段全部保留进回传包
 CRASH_LOG = "/var/tmp/collect-agent/tray-crash.log"
+SUPPRESS_NAME = "collect-agent-tray-suppress"  # 托盘主动退出留痕（保活守护尊重）
+TRAY_SUPPRESS_MAX_AGE = 300  # 主动退出后保活尊重 5 分钟，超时自动恢复托盘
 
 
 def _log_crash(where, err):
@@ -63,6 +65,45 @@ def _safe_slot(fn):
             except Exception:  # noqa: BLE001
                 pass
     return wrap
+
+
+def _kill_orphan_recorders():
+    """收权：托盘意外死亡后其 ffmpeg 成孤儿继续写段（14:34 实证：pid 9284
+    孤儿录屏且误导 startdde 的 autostart 存活检查不重启托盘）。新托盘启动
+    先杀旧 ffmpeg，随后 _tick 按录屏开关自然补位新实例，防双写同目录。"""
+    subprocess.run(["pkill", "-f", "ffmpeg.*collect-agent/record"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _write_tray_suppress():
+    """托盘主动退出留痕：保活守护见此标志 5 分钟内不拉起（意外死亡无此
+    文件 → 自动复活）。放 /run/user/<uid>（tmpfs），会话结束自动消失。"""
+    try:
+        open(os.path.join("/run/user/%s" % os.getuid(), SUPPRESS_NAME), "w").close()
+    except OSError:
+        pass
+
+
+def _run_dir_dialog():
+    """短命子进程模式（rectray.py --dir-dialog <起始目录>）：Qt 内置目录
+    对话框，选中路径打到 stdout 后立即退出。
+
+    隔离层机制：DDE 平台主题会绕过 DontUseNativeDialog 强制走 dde-file-dialog
+    进程外对话框（实测 journal：宿主被 bypass + owner 竞态警告），其与宿主的
+    DBus 时序竞态偶发进程级 abort（_safe_slot 拦不住，14:34 实证：选完目录
+    托盘消失，无 Python 异常、无 coredump）。弹框放本短命进程，托盘与对话框
+    崩溃解耦；QT_QPA_PLATFORMTHEME=generic（父进程注入）实测绕过 DDE 进程外
+    对话框，牺牲观感换稳定。"""
+    from PyQt5.QtWidgets import QApplication, QFileDialog
+    start_dir = sys.argv[2] if len(sys.argv) > 2 else os.path.expanduser("~")
+    app = QApplication(["collect-agent-dir-dialog"])
+    d = QFileDialog.getExistingDirectory(
+        None, "选择回传包输出目录", start_dir,
+        options=QFileDialog.ShowDirsOnly | QFileDialog.DontUseNativeDialog)
+    del app  # QApplication 生命周期须覆盖 exec；显式引用防 GC
+    if d and os.path.isdir(d):
+        sys.stdout.write(d + "\n")
+        sys.stdout.flush()
 
 
 def _icon():
@@ -151,6 +192,7 @@ class Tray:
         self.rec_action = None          # _build_menu 前置兜底
         self._collect_proc = None       # 进行中的 pkexec 采集进程
         self._collect_timer = None
+        self._dir_proc = None           # 目录对话框子进程（QProcess，见 _set_out_dir）
         self.recorder = Recorder()
         self.recording_on = not os.path.exists(os.path.join(common.RUN_DIR, "record-off"))
         self._build_menu()              # 菜单一次性构建；运行期只改 QAction 文本
@@ -286,20 +328,46 @@ class Tray:
 
     @_safe_slot
     def _set_out_dir(self):
-        """用户自选回传包输出目录：持久写入配置，root 侧收集时读取。
+        """用户自选回传包输出目录：子进程隔离弹框，持久写入配置。
 
-        取消/失败均不改动现有配置；成功后气泡提示"下次收集生效"。
+        弹框放短命子进程（--dir-dialog 模式）：DDE 进程外文件对话框与宿主
+        的 DBus 竞态偶发进程级 abort，_safe_slot 拦不住——子进程崩只损失
+        一次选择，托盘无恙可重试。成功即写配置并建目录（立即生效：收集
+        进程每次启动都重新读取 out_dir()，下一次收集直接使用新目录）。
         """
-        # DontUseNativeDialog：PyQt 原生对话框在 DDE 会话下集成崩溃高发点
-        # （进程级 abort，_safe_slot 拦不住，表现为"选完目录托盘消失"）。
-        # Qt 内置对话框功能等价，牺牲一点观感换稳定。
-        d = QFileDialog.getExistingDirectory(
-            self.menu, "选择回传包输出目录", common.out_dir(),
-            options=QFileDialog.ShowDirsOnly | QFileDialog.DontUseNativeDialog)
-        if not d:
+        if self._dir_proc is not None and self._dir_proc.state() != QProcess.NotRunning:
+            return  # 已有对话框在跑，避免重复弹
+        proc = QProcess(self.menu)
+        proc.setProgram(sys.executable)
+        proc.setArguments([os.path.abspath(__file__), "--dir-dialog", common.out_dir()])
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("QT_QPA_PLATFORMTHEME", "generic")  # 实测绕过 DDE 进程外对话框
+        proc.setProcessEnvironment(env)
+        proc.finished.connect(self._dir_dialog_done)
+        proc.start()
+        self._dir_proc = proc
+
+    @_safe_slot
+    def _dir_dialog_done(self):
+        """目录对话框子进程收尾：读路径、写配置、建目录、气泡确认。"""
+        proc = self._dir_proc
+        self._dir_proc = None
+        if proc is None:
+            return
+        rc = proc.exitCode()
+        path = bytes(proc.readAllStandardOutput()).decode("utf-8", "replace").strip()
+        proc.deleteLater()
+        if rc != 0:
+            self.tray.showMessage("collect-agent",
+                                  "目录选择框启动失败，可重试（详见 %s）" % CRASH_LOG,
+                                  QSystemTrayIcon.Warning, 5000)
+            _log_crash("set-out-dir", "目录对话框子进程异常退出，代码 %d\n" % rc)
+            return
+        if not path or not os.path.isdir(path):
             return  # 用户取消
         try:
-            common.set_out_dir(d)
+            common.set_out_dir(path)
+            os.makedirs(path, exist_ok=True)  # 立即可见（失败不影响已写入的配置）
         except (OSError, ValueError) as e:
             self.tray.showMessage("collect-agent",
                                   "回传目录设置失败：%s（详见 %s）" % (e, CRASH_LOG),
@@ -307,7 +375,7 @@ class Tray:
             _log_crash("set-out-dir", "%s\n" % e)
             return
         self.tray.showMessage("collect-agent",
-                              "回传目录已设置为：%s（下次收集生效）" % d,
+                              "回传目录已设置：%s（已生效，收集包将输出至此）" % path,
                               QSystemTrayIcon.Information, 5000)
 
     @_safe_slot
@@ -361,19 +429,30 @@ class Tray:
             self.rec_action.setText("录屏：开" if self.recording_on else "录屏：关")
 
     def run(self):
+        # 主动退出留痕（机制承载）：任何正常退出路径（仅退出托盘/收集完成）
+        # 都经 aboutToQuit 写 suppress；意外死亡（abort/kill -9）不会触发
+        # → 保活守护据此区分“用户主动退”与“意外死亡”，后者自动复活
+        self.qapp.aboutToQuit.connect(_write_tray_suppress)
         sys.exit(self.qapp.exec_())
 
 
 if __name__ == "__main__":
-    # 单实例自愈：杀掉残留旧实例（旧实例若带病运行会抢占任务栏图标）
+    # 子模式：目录对话框短命进程（由托盘 QProcess 拉起，见 _set_out_dir）
+    if len(sys.argv) > 1 and sys.argv[1] == "--dir-dialog":
+        _run_dir_dialog()
+        sys.exit(0)
+    # 单实例自愈：杀掉残留旧实例（旧实例若带病运行会抢占任务栏图标）。
+    # 排除 --dir-dialog 子进程：托盘重启不能误杀用户正开着的目录对话框
     me = os.getpid()
     for pid in os.listdir("/proc"):
         if pid.isdigit() and int(pid) != me:
             try:
                 with open("/proc/%s/cmdline" % pid, "rb") as f:
-                    if b"rectray.py" in f.read():
-                        os.kill(int(pid), 15)
+                    cmd = f.read()
+                if b"rectray.py" in cmd and b"--dir-dialog" not in cmd:
+                    os.kill(int(pid), 15)
             except (OSError, IOError):
                 pass
+    _kill_orphan_recorders()
     time.sleep(0.5)  # 等旧实例释放 D-Bus 名字
     Tray().run()

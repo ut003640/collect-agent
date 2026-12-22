@@ -323,6 +323,96 @@ dbus_session_rings = {}
 _session_wd_started = set()
 
 
+# ---------------------------------------------------------------- 托盘保活
+TRAY_SUPPRESS_MAX_AGE = 300  # 用户主动退出托盘后，保活尊重 5 分钟
+
+
+def _user_has_rectray(uid):
+    """该 uid 是否已有托盘进程（--dir-dialog 子进程不算：那是短命弹框）。"""
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            if os.stat("/proc/%s" % pid).st_uid != uid:
+                continue
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                cmd = f.read()
+            if b"rectray.py" in cmd and b"--dir-dialog" not in cmd:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _session_gui_env(uid):
+    """拼装该 uid 的图形会话环境：DISPLAY/XAUTHORITY 从其会话进程 environ
+    抄（root 可读 /proc/<pid>/environ），DBUS/XDG 按 /run/user 规则拼。"""
+    import pwd
+    pw = pwd.getpwuid(uid)
+    env = {"HOME": pw.pw_dir, "USER": pw.pw_name, "LOGNAME": pw.pw_name,
+           "DISPLAY": ":0", "XAUTHORITY": os.path.join(pw.pw_dir, ".Xauthority"),
+           "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/%d/bus" % uid,
+           "XDG_RUNTIME_DIR": "/run/user/%d" % uid,
+           "LANG": "zh_CN.UTF-8"}
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            if os.stat("/proc/%s" % pid).st_uid != uid:
+                continue
+            with open("/proc/%s/environ" % pid, "rb") as f:
+                raw = dict(x.split(b"=", 1) for x in f.read().split(b"\0")
+                           if b"=" in x)
+            if b"DISPLAY" in raw and b"XAUTHORITY" in raw:
+                env["DISPLAY"] = raw[b"DISPLAY"].decode("utf-8", "replace")
+                env["XAUTHORITY"] = raw[b"XAUTHORITY"].decode("utf-8", "replace")
+                break
+        except (OSError, ValueError):
+            continue
+    return env
+
+
+def tray_keepalive_loop():
+    """托盘保活（机制兑底）：会话内托盘意外死亡（C++ 层 abort/kill，
+    _safe_slot 拦不住）→ 以该用户身份自动拉起；用户主动退出（托盘
+    aboutToQuit 写 suppress）5 分钟内尊重。单实例由托盘自身 kill 旧实例
+    逻辑保证：保活与 autostart 双启竞态时后启者杀先启者，单实例收敛。
+    startdde 不可依赖：孤儿 ffmpeg 会误导其 autostart 存活检查不重启
+    （14:34 实证）。首见会话立即有资格：服务重启后已死托盘马上补位。"""
+    import time
+    while True:
+        try:
+            for d in os.listdir("/run/user"):
+                if not d.isdigit() or not os.path.exists("/run/user/%s/bus" % d):
+                    continue
+                uid = int(d)
+                sup = "/run/user/%s/collect-agent-tray-suppress" % uid
+                try:
+                    if time.time() - os.stat(sup).st_mtime < TRAY_SUPPRESS_MAX_AGE:
+                        continue  # 用户刚主动退出，尊重
+                except OSError:
+                    pass
+                if _user_has_rectray(uid):
+                    continue
+                env = _session_gui_env(uid)
+                if os.fork() == 0:  # 子：降权 exec 托盘；失败即死不留杂
+                    try:
+                        import pwd
+                        pw = pwd.getpwuid(uid)
+                        os.setgroups([])
+                        os.setgid(pw.pw_gid)
+                        os.setuid(uid)
+                        os.chdir(pw.pw_dir)
+                        os.execve("/usr/bin/python3",
+                                  ["python3", "/usr/lib/collect-agent/rectray.py"], env)
+                    except Exception:  # noqa: BLE001
+                        os._exit(1)
+                # 父不 wait：托盘 exec 后独立运行，init 收养
+        except Exception:
+            pass  # 保活自身绝不能拖垮守护进程（Watchdog 另有兑底）
+        time.sleep(15)
+
+
 def dbus_session_loop(uid):
     """指定用户 session bus 监控（民生银行案核心证据在 session bus：
     dde-dock :1.54 连接、AT-SPI 枚举，system bus 看不到）。
@@ -375,6 +465,14 @@ def main():
     os.makedirs(BASELINE_DIR, exist_ok=True)
     os.makedirs(common.OUT_DIR, exist_ok=True)
     common.ensure_user_conf()  # root 常驻侧保底建用户配置目录（postinst 已建，幂等）
+    # 服务重启即重新监控：清全部“托盘主动退出”留痕，托盘随保活在 15s 内回巢。
+    # 语义：重启服务 = 重新开始一轮监控，采集入口（托盘）必须在场。
+    for d in os.listdir("/run/user"):
+        if d.isdigit():
+            try:
+                os.remove("/run/user/%s/collect-agent-tray-suppress" % d)
+            except OSError:
+                pass
     # 每次守护进程启动都是一个新故障会话：无条件重写时间窗起点。
     # （不能只在文件缺失时写——/var/lib 持久目录会让旧会话时间一直保留，
     # 重启后 FAULT_SINCE 停留在首次安装时刻，回传包时间窗就错了）
@@ -393,6 +491,7 @@ def main():
     Watchdog("resolv", resolv_watch_loop, 10).start()
     Watchdog("dbus", dbus_loop, 10).start()
     Watchdog("dbus-session-supervisor", dbus_session_supervisor, 10).start()
+    Watchdog("tray-keepalive", tray_keepalive_loop, 10).start()
 
     last_ver = time.time()
     last_base = time.time()
