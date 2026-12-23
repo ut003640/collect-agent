@@ -11,6 +11,9 @@ override_dh_install:
 	install -D -m644 conf/collect-agent-nm-debug.conf   debian/collect-agent/usr/share/collect-agent/conf/collect-agent-nm-debug.conf
 	install -D -m644 conf/collect-agent-audit.rules     debian/collect-agent/usr/share/collect-agent/conf/collect-agent-audit.rules
 	install -D -m644 conf/collect-agent-tray.desktop    debian/collect-agent/usr/share/collect-agent/conf/collect-agent-tray.desktop
+# polkit 专属 action：rectray 用 pkexec --action-id 提权；未配 policy 时
+# 落默认 auth_admin，普通账号机器认证必失败（pkexec 退出码 127）
+	install -D -m644 conf/collect-agent.policy          debian/collect-agent/usr/share/polkit-1/actions/cn.deepin.collect-agent.policy
 	install -D -m644 conf/collect-agent-plugins.README  debian/collect-agent/usr/share/collect-agent/conf/collect-agent-plugins.README
 	install -D -m644 conf/plugin-template.sh.example    debian/collect-agent/usr/share/collect-agent/conf/plugin-template.sh.example
 	# 内置 dump 类探针：随包发布，postinst 装到 /etc/collect-agent/plugins.d/ 启用

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  collect-agent 专属 polkit action：托盘 pkexec 提权收集/停止走此 action。
+
+  不配 policy 时 pkexec 落到默认 org.freedesktop.policykit.exec（auth_admin）：
+  管理员账号输自己密码可通过，普通账号被要求管理员凭据——各机账号形态不同，
+  表现为"有的机器点收集就报认证取消（pkexec 退出码 127）"。定死专属 action
+  消除机器间差异：auth_admin_keep 保持一道认证闸门（打包/删日志是 root 行为），
+  认证通过后 5 分钟内同会话免重复输密码。
+-->
+<policyconfig>
+  <action id="cn.deepin.collect-agent.collect">
+    <description>Run collect-agent log collection</description>
+    <message>需要认证以执行 collect-agent 日志收集</message>
+    <vendor>collect-agent</vendor>
+    <vendor_url>https://example.invalid/collect-agent</vendor_url>
+    <defaults>
+      <allow_any>auth_admin_keep</allow_any>
+      <allow_inactive>auth_admin_keep</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <!-- pkexec 以 canonical path（realpath）匹配 exec.annotate；collectctl
+         由 .install 实体安装在 /usr/bin/collectctl（usr/bin/collect-agent
+         是别名 symlink，不是 pkexec 的入口） -->
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/collectctl</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+</policyconfig>

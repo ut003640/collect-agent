@@ -21,8 +21,15 @@ sys.path.insert(0, "/usr/lib/collect-agent")
 import common  # noqa: E402
 
 from PyQt5.QtCore import QProcess, QProcessEnvironment, QTimer  # noqa: E402
+from PyQt5.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage  # noqa: E402
 from PyQt5.QtGui import QColor, QIcon, QPainter  # noqa: E402
 from PyQt5.QtWidgets import QAction, QFileDialog, QMenu, QSystemTrayIcon  # noqa: E402
+
+POLKIT_ACTION = "cn.deepin.collect-agent.collect"  # conf/collect-agent.policy
+# DDE 会话锁屏状态（com.deepin.SessionManager.Locked，deepin/UOS 会话常驻接口）。
+# 读不到（服务未起/接口变更）时返回 None，机制自动降级为不干预
+LOCK_SERVICE = "com.deepin.SessionManager"
+LOCK_PATH = "/com/deepin/SessionManager"
 
 SEG_SECONDS = 60
 KEEP_SEGMENTS = 30  # 环形保留 30 分钟；停止采集后片段全部保留进回传包
@@ -158,6 +165,46 @@ def _grab_geometry():
     return w, h, x, y
 
 
+def _dbus_bool(v):
+    """QDBus 回参里的 bool 可能是原生 bool/QVariant/字符串，统一解出三态。"""
+    if hasattr(v, "value"):
+        try:
+            v = v.value()
+        except Exception:
+            return None
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, str):
+        return v.lower() == "true"
+    return None
+
+
+def _screen_locked():
+    """读 DDE 会话锁屏状态：True/False；会话服务不可用/接口变更 → None（不干预）。
+
+    ── 为什么锁屏要暂停录屏（内核死机根因判断落进机制，2026-12-23 分析）──
+    12-23 16:28:27 power 守护触发 Lock Screen，dde-lock 全屏窗口进入 kwin
+    合成器，8 秒后（16:28:35）整机日志戛然而止——GCN1.0 老卡 + amdgpu 实验
+    驱动在“锁屏全屏合成切换”这条最脆弱的图形路径上被 x11grab 持续
+    readback（10fps，每次一次 GPU blit 往返）压穿，ring hang 整机死锁。
+    12-22 两次 crash（Xorg 日志 726s 后长时间静默）同为离开→锁屏时段。
+    共同模式：人离开→锁屏→死机→回来只看到“黑屏”。
+    锁屏画面本身取证价值低（全屏锁屏图），而风险窗口最大——故锁屏即停
+    ffmpeg，解锁自动恢复；信号驱动零延迟，tick 轮询兑底。
+    """
+    try:
+        iface = QDBusInterface(LOCK_SERVICE, LOCK_PATH,
+                               "org.freedesktop.DBus.Properties",
+                               QDBusConnection.sessionBus())
+        iface.setTimeout(2000)  # X/会话假死时不拖垮托盘事件循环
+        reply = iface.call("Get", LOCK_SERVICE, "Locked")
+        if reply.type() != QDBusMessage.ReplyMessage:
+            return None
+        return _dbus_bool(reply.arguments()[0] if reply.arguments() else None)
+    except Exception:
+        return None
+
+
 class Recorder:
     """ffmpeg x11grab 环形录屏。DISPLAY 缺失/ffmpeg 失败 → 自降级，不拖垮托盘。"""
 
@@ -251,6 +298,8 @@ class Tray:
         # 旧 record-off（/run tmpfs）不再使用：tmpfs 重启即失效导致每次
         # 开机自动开录屏，老显卡开机即背 readback 压力
         self.recording_on = common.recording_enabled()
+        self._lock_paused = False   # 锁屏导致的临时暂停（recording_on 意愿不变）
+        self._watch_lock()          # 锁屏暂停录屏（信号驱动 + tick 轮询兑底）
         self._build_menu()              # 菜单一次性构建；运行期只改 QAction 文本
         self.tray.setContextMenu(self.menu)
         self.tray.setToolTip("collect-agent：问题复现后右键 → 收集并回传日志 / 退出并收集回传包")
@@ -325,6 +374,45 @@ class Tray:
         if self.head_action:
             self.head_action.setText(self._head_text())
 
+    def _watch_lock(self):
+        """订阅锁屏状态变化：Locked 属性变化 → PropertiesChanged 信号，
+        锁屏瞬间（kwin 全屏合成切换，8s 内高危窗口）零延迟停 ffmpeg。
+        连不上服务也无妨：tick 轮询 _screen_locked() 兑底。"""
+        try:
+            QDBusConnection.sessionBus().connect(
+                LOCK_SERVICE, LOCK_PATH, "org.freedesktop.DBus.Properties",
+                "PropertiesChanged", self._on_lock_signal)
+        except Exception:
+            pass
+
+    @_safe_slot
+    def _on_lock_signal(self, _interface, changed, invalidated):
+        """com.deepin.SessionManager Locked 属性变化：立即停/复录屏。
+        invalidated（属性失效通知）时重读一次拿确定值。"""
+        try:
+            if changed and "Locked" in changed:
+                locked = _dbus_bool(changed["Locked"])
+            elif invalidated and "Locked" in invalidated:
+                locked = _screen_locked()
+            else:
+                locked = None
+            if locked is not None:
+                self._apply_lock_pause(locked)
+        except Exception:
+            pass
+
+    def _apply_lock_pause(self, locked):
+        """锁屏暂停/解锁恢复录屏。只动 recorder 进程，用户开关意愿
+        （recording_on）不变；磁盘水位已停时不会误复启。"""
+        if locked:
+            if self.recording_on and self.recorder.proc:
+                self.recorder.stop()
+                self._lock_paused = True
+        else:
+            if self._lock_paused and self.recording_on and not self.recorder.proc:
+                self.recorder.start()
+            self._lock_paused = False
+
     def _start_collect(self, argv, quit_on_done):
         """拉起 pkexec 采集子进程并启动轮询；已在收集中返回 False（防重复）。"""
         if self._collect_proc is not None and self._collect_proc.poll() is None:
@@ -349,7 +437,8 @@ class Tray:
         （_reveal_latest_pkg），托盘继续常驻。认证框由 pkexec 弹出，
         状态行同步提示。"""
         self._start_collect(
-            ["pkexec", "collectctl", "collect", "tray-collect"], False)
+            ["pkexec", "--action-id", POLKIT_ACTION,
+             "collectctl", "collect", "tray-collect"], False)
 
     @_safe_slot
     def _exit_collect(self):
@@ -362,7 +451,8 @@ class Tray:
         """
         self.recorder.stop()
         self._start_collect(
-            ["pkexec", "collectctl", "stop", "tray-exit"], True)
+            ["pkexec", "--action-id", POLKIT_ACTION,
+             "collectctl", "stop", "tray-exit"], True)
 
     @_safe_slot
     def _collect_poll(self):
@@ -516,6 +606,11 @@ class Tray:
         # 由下方重启逻辑拉起；正常运行 poll() 为 None 不受影响
         if self.recorder.proc and self.recorder.proc.poll() is not None:
             self.recorder.proc = None
+        # 锁屏状态兑底轮询：信号丢失/托盘在锁屏期间重启时，
+        # 30s 内补停/补启（None=会话服务不可用，不干预）
+        locked = _screen_locked()
+        if locked is not None:
+            self._apply_lock_pause(locked)
         # 磁盘水位：低于 FREE_MIN_MB 自动停录屏（硬保护，持久化：重启不再自动开）
         if common.free_mb() < common.FREE_MIN_MB and self.recording_on:
             self.recording_on = False
