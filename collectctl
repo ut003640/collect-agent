@@ -52,19 +52,13 @@ def cmd_collect(reason):
 
 
 def cmd_record(on):
-    # 录屏由托盘进程管理；CLI 通过信号文件通知托盘
-    flag = os.path.join(common.RUN_DIR, "record-off")
-    os.makedirs(common.RUN_DIR, exist_ok=True)
-    if on == "on":
-        if os.path.exists(flag):
-            os.remove(flag)
-        print("录屏已开启（托盘进程生效）")
-    else:
-        open(flag, "w").close()
-        os.chmod(flag, 0o666)  # 托盘（用户进程）后续可覆写/读取；sticky 下用户删
-                               # root 建的文件会被拒，托盘侧已有气泡兑底
-        print("录屏已关闭")
-    return 0
+    # 录屏由托盘进程管理；CLI 落持久 opt-in 标志（CONF_DIR/record-on，
+    # 重启仍生效；sticky 目录下 root 建文件用户删不掉 → common 内部降级清空）
+    if common.set_recording(on == "on"):
+        print("录屏已开启（托盘进程生效；重启后仍保持）" if on == "on" else "录屏已关闭")
+        return 0
+    print("录屏标志写入失败：%s 不可写" % common.CONF_DIR)
+    return 1
 
 
 def cmd_baseline_init():

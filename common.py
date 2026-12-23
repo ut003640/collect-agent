@@ -24,6 +24,41 @@ RUN_DIR = "/run/collect-agent"
 # 目录由 postinst 与运行时双侧 ensure。
 CONF_DIR = os.path.join(STATE_DIR, "user-conf")
 OUT_DIR_FILE = os.path.join(CONF_DIR, "out-dir")  # 一行路径：回传包输出目录
+RECORD_ON_FLAG = os.path.join(CONF_DIR, "record-on")  # 录屏 opt-in（持久）：内容 "1"=开
+# /run 是 tmpfs 不可持久（旧 record-off 重启即失效，导致每次开机自动开录屏，
+# 老 GCN 卡开机即背 10fps readback），故改为持久 opt-in，默认不录。
+# 语义用"内容而非存在"：collectctl（root）在 sticky 1777 目录建的文件，
+# 托盘（用户进程）受 sticky 限制删不掉，只能覆写内容——双侧开关都可靠。
+
+
+def recording_enabled():
+    try:
+        with open(RECORD_ON_FLAG) as f:
+            return f.read(1) == "1"
+    except OSError:
+        return False
+
+
+def set_recording(on):
+    """写录屏 opt-in 标志。返回是否成功（调用方决定 UI 反馈）。"""
+    try:
+        os.makedirs(CONF_DIR, exist_ok=True)
+        if on:
+            with open(RECORD_ON_FLAG, "w") as f:
+                f.write("1")
+            try:
+                os.chmod(RECORD_ON_FLAG, 0o666)  # root 建的文件托盘也要能覆写
+            except OSError:
+                pass
+        else:
+            os.remove(RECORD_ON_FLAG)
+    except OSError:
+        # sticky 目录下删 root 建的文件会被拒：降级清空内容（非 "1" 即关）
+        try:
+            open(RECORD_ON_FLAG, "w").close()
+        except OSError:
+            return False
+    return True
 STATUS_FILE = os.path.join(RUN_DIR, "status.json")
 PLUG_DIR = "/etc/collect-agent/plugins.d"
 LIB_DIR = "/usr/lib/collect-agent"
@@ -148,7 +183,7 @@ def write_status(running, extra=None):
         d.update(extra)
     os.makedirs(RUN_DIR, exist_ok=True)
     try:
-        # record-off 等标志位由用户进程（托盘）写入；root 以默认 umask 建的
+        # record-on/out-dir 等标志位由用户进程（托盘）写入；root 以默认 umask 建的
         # 0755 目录会让托盘 toggle 录屏时 PermissionError（PyQt 槽异常 →
         # qFatal abort，托盘消失）。sticky 1777：人人可写，root 的 status.json
         # 不可被用户改/删，幂等自愈。

@@ -4,12 +4,14 @@
 
 - 托盘图标常驻；右键菜单：状态 / 收集并回传日志（不停采集不退出）/
   退出并收集回传包 / 录屏开关 / 打开回传目录 / 设置回传目录 / 退出托盘
-- 录屏环形缓冲：ffmpeg x11grab 分段落盘，只保留最近 N 段；停止采集时全部保留
+- 录屏环形缓冲：默认关闭（持久 opt-in，CONF_DIR/record-on），开启后 ffmpeg
+  x11grab 低档位分段落盘（单屏区域 5fps，nice 19 让路桌面），只保留最近 N 段；停止采集时全部保留
 - 停止动作走 pkexec collectctl stop（root），托盘自身不持 root
 - 兜底：托盘死了不影响采集（守护进程独立），CLI `collectctl stop` 永远可用
 """
 import functools
 import os
+import re
 import subprocess
 import sys
 import time
@@ -24,6 +26,12 @@ from PyQt5.QtWidgets import QAction, QFileDialog, QMenu, QSystemTrayIcon  # noqa
 
 SEG_SECONDS = 60
 KEEP_SEGMENTS = 30  # 环形保留 30 分钟；停止采集后片段全部保留进回传包
+# 录屏降载：x11grab 逐帧 readback 是老显卡（GCN1.0+amdgpu）压力主源之一，
+# 12-22 两次黑屏时录屏+debug 日志风暴同开。取帧率减半 + 抓取区域限制到
+# 单屏尺寸（多屏拼接不整屏抓）+ 显式 ultrafast/线程上限，GPU 压力只降不升。
+REC_FPS = 5
+REC_MAX_W, REC_MAX_H = 1920, 1080  # 抓取上限：单屏尺寸
+REC_SCALE_W = 1280                 # 超过则等比缩到该宽度再编码
 CRASH_LOG = "/var/tmp/collect-agent/tray-crash.log"
 SUPPRESS_NAME = "collect-agent-tray-suppress"  # 托盘主动退出留痕（保活守护尊重）
 TRAY_SUPPRESS_MAX_AGE = 300  # 主动退出后保活尊重 5 分钟，超时自动恢复托盘
@@ -121,6 +129,35 @@ def _icon():
     return QIcon(pm)
 
 
+def _grab_geometry():
+    """录屏抓取区域：主屏优先（xrandr primary），无 primary 从 (0,0) 起，
+    上限单屏尺寸（REC_MAX_W/H）。探测失败回退 1280x720 旧行为。
+
+    双屏拼接（如 3840x1080）下抓整个 X screen 会让 X server 的逐帧
+    readback 翻倍——老 GCN 卡上这正是压垮图形栈的路径之一，故限制到
+    单屏面积，压显卡不升反降。
+    """
+    w, h, x, y = 1280, 720, 0, 0
+    try:
+        out = subprocess.run(["xdpyinfo"], capture_output=True, text=True,
+                             timeout=2).stdout
+        m = re.search(r"dimensions:\s+(\d+)x(\d+)", out)
+        if not m:
+            return w, h, x, y
+        w = min(int(m.group(1)), REC_MAX_W)
+        h = min(int(m.group(2)), REC_MAX_H)
+        xr = subprocess.run(["xrandr", "--query"], capture_output=True,
+                            text=True, timeout=2).stdout
+        mp = re.search(r"connected primary\s+(\d+)x(\d+)\+(\d+)\+(\d+)", xr)
+        if mp:  # 主屏起点：双屏副屏在左时 (0,0) 会录错屏
+            w = min(int(mp.group(1)), REC_MAX_W)
+            h = min(int(mp.group(2)), REC_MAX_H)
+            x, y = int(mp.group(3)), int(mp.group(4))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return w, h, x, y
+
+
 class Recorder:
     """ffmpeg x11grab 环形录屏。DISPLAY 缺失/ffmpeg 失败 → 自降级，不拖垮托盘。"""
 
@@ -137,13 +174,24 @@ class Recorder:
         except OSError:
             pass
         seg = os.path.join(common.REC_TMP_DIR, "rec-%Y%m%d-%H%M%S.mkv")
-        try:
-            self.proc = subprocess.Popen(
-                ["ffmpeg", "-y", "-f", "x11grab", "-framerate", "10",
-                 "-video_size", "1280x720", "-i", self.display,
+        gw, gh, gx, gy = _grab_geometry()
+        src = "%s+%d,%d" % (self.display, gx, gy)
+        # nice 19 + ionice idle：录屏是背景取证，调度/IO 一律让路桌面。
+        # 未指定编码器时 ffmpeg 默认 libx264 medium + threads=auto 抢满核，
+        # 这里显式 ultrafast + 双线程压 CPU；-vf scale 在抓取超宽时降编码量。
+        args = ["nice", "-n", "19", "ionice", "-c", "3", "ffmpeg", "-y",
+                "-f", "x11grab", "-framerate", str(REC_FPS),
+                "-video_size", "%dx%d" % (gw, gh), "-i", src]
+        if gw > REC_SCALE_W:
+            args += ["-vf", "scale=%d:-2" % REC_SCALE_W]
+        args += ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
+                 "-threads", "2",
                  "-force_key_frames", "expr:gte(t,n_forced*%d)" % SEG_SECONDS,
                  "-f", "segment", "-segment_time", str(SEG_SECONDS),
-                 "-segment_format", "matroska", "-strftime", "1", seg],
+                 "-segment_format", "matroska", "-strftime", "1", seg]
+        try:
+            self.proc = subprocess.Popen(
+                args,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as e:
             # 类契约“自降级，不拖垮托盘”：ffmpeg 缺失/无法执行只放弃录屏，
@@ -199,7 +247,10 @@ class Tray:
         self.quit_action = None
         self._dir_proc = None           # 目录对话框子进程（QProcess，见 _set_out_dir）
         self.recorder = Recorder()
-        self.recording_on = not os.path.exists(os.path.join(common.RUN_DIR, "record-off"))
+        # 录屏持久 opt-in：CONF_DIR/record-on 内容 "1" 才录（重启不丢失）。
+        # 旧 record-off（/run tmpfs）不再使用：tmpfs 重启即失效导致每次
+        # 开机自动开录屏，老显卡开机即背 readback 压力
+        self.recording_on = common.recording_enabled()
         self._build_menu()              # 菜单一次性构建；运行期只改 QAction 文本
         self.tray.setContextMenu(self.menu)
         self.tray.setToolTip("collect-agent：问题复现后右键 → 收集并回传日志 / 退出并收集回传包")
@@ -443,19 +494,11 @@ class Tray:
         # 状态一致性：先落盘标志位，成功才改内存状态与菜单文本；
         # 失败早退（状态回滚），菜单显示与实际保持一致。
         target = not self.recording_on
-        flag = os.path.join(common.RUN_DIR, "record-off")
-        try:
-            if target:  # 开：删标志位
-                if os.path.exists(flag):
-                    os.remove(flag)
-            else:       # 关：写标志位
-                os.makedirs(common.RUN_DIR, exist_ok=True)
-                open(flag, "w").close()
-        except OSError as e:
+        if not common.set_recording(target):
             self.tray.showMessage("collect-agent",
-                                  "录屏开关设置失败：%s（详见 %s）" % (e, CRASH_LOG),
+                                  "录屏开关设置失败（详见 %s）" % CRASH_LOG,
                                   QSystemTrayIcon.Warning, 5000)
-            _log_crash("toggle-record", "标志位写入失败：%s\n" % e)
+            _log_crash("toggle-record", "录屏标志写入失败：%s" % common.RECORD_ON_FLAG)
             return
         self.recording_on = target
         if target:
@@ -469,14 +512,15 @@ class Tray:
 
     @_safe_slot
     def _tick(self):
-        # 磁盘水位：低于 FREE_MIN_MB 自动停录屏（硬保护）
+        # ffmpeg 自愈：意外退出（如 X 重启）时清掉死进程句柄，
+        # 由下方重启逻辑拉起；正常运行 poll() 为 None 不受影响
+        if self.recorder.proc and self.recorder.proc.poll() is not None:
+            self.recorder.proc = None
+        # 磁盘水位：低于 FREE_MIN_MB 自动停录屏（硬保护，持久化：重启不再自动开）
         if common.free_mb() < common.FREE_MIN_MB and self.recording_on:
             self.recording_on = False
-            try:
-                os.makedirs(common.RUN_DIR, exist_ok=True)
-                open(os.path.join(common.RUN_DIR, "record-off"), "w").close()
-            except OSError:
-                _log_crash("tick", "record-off 标志写入失败（不影响停录屏）")
+            if not common.set_recording(False):
+                _log_crash("tick", "record-on 标志清除失败（不影响停录屏）")
             self.recorder.stop()
         if self.recording_on and not self.recorder.proc:
             self.recorder.start()
